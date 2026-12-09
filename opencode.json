@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "lmstudio": {
+      "models": {
+        "qwen/qwen4-35b-a3b": {
+          "limit": { "context": 49152, "output": 8192 }
+        }
+      }
+    }
+  },
+  "model": "lmstudio/qwen/qwen4-35b-a3b"
+}
