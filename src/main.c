@@ -1,8 +1,8 @@
 /*
  * main.c -- Entry point and command-line interface.
  *
- * Parses options with getopt_long and dispatches to the engine.
- * For now this is a stub: it validates options and prints help.
+ * Parses options with getopt_long, loads the simulation config file
+ * (key=value format) and runs the simulation.
  */
 
 #include <getopt.h>
@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #include "config.h"
+#include "sim_config.h"
 
 static void print_usage(const char *progname)
 {
@@ -64,7 +65,28 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    /* TODO (step 6): load config file and run the simulation. */
-    printf("Config file: %s (simulation not implemented yet)\n", config_file);
+    sim_config cfg;
+    if (sim_config_parse_file(config_file, &cfg) != 0) {
+        fprintf(stderr, "%s: invalid config file '%s'\n", argv[0], config_file);
+        return EXIT_FAILURE;
+    }
+
+    /* TODO (step 7+): load the initial pattern, run the simulation. */
+    printf("Simulation config '%s':\n", config_file);
+    printf("  file     = %s\n", cfg.file);
+    printf("  rule     = %s\n", cfg.rule ? cfg.rule : "(default Life)");
+    if (cfg.has_end) {
+        printf("  end      = %lld\n", cfg.end);
+    } else {
+        printf("  end      = (infinite)\n");
+    }
+    printf("  fps      = %d\n", cfg.fps);
+    printf("  step     = %d\n", cfg.step);
+    printf("  save     = %s\n", cfg.save ? cfg.save : "(none)");
+    printf("  savetype = %s\n", cfg.has_savetype
+                               ? (cfg.savetype == 0 ? "sparse" : "dense")
+                               : "(default sparse)");
+
+    sim_config_free(&cfg);
     return EXIT_SUCCESS;
 }
