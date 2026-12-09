@@ -1,0 +1,36 @@
+/*
+ * chunks.h -- Sparse infinite grid made of 16x16 chunks.
+ *
+ * The store maps unbounded integer coordinates (x, y) to 16x16 chunks of
+ * 256 bits each. Only chunks containing at least one alive cell exist in
+ * the hash table; empty chunks are recycled through a free list (pool).
+ *
+ * Coordinates may be any int; the grid extends in all four directions.
+ */
+
+#ifndef CHUNKS_H
+#define CHUNKS_H
+
+#include <stdint.h>
+
+typedef struct chunk_store chunk_store;
+
+/* Create an empty store. Returns NULL on allocation failure. */
+chunk_store *chunk_store_new(void);
+
+/* Free the store and every chunk it owns. */
+void chunk_store_free(chunk_store *s);
+
+/* Read a cell: 0 (dead) or 1 (alive). Any integer coordinates. */
+int chunk_store_get(const chunk_store *s, int x, int y);
+
+/* Write a cell (alive: 0 or 1). Any integer coordinates. */
+void chunk_store_set(chunk_store *s, int x, int y, int alive);
+
+/* Total number of alive cells, maintained incrementally. */
+long chunk_store_population(const chunk_store *s);
+
+/* Number of non-empty chunks currently stored. */
+int chunk_store_active_chunks(const chunk_store *s);
+
+#endif /* CHUNKS_H */
