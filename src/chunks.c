@@ -451,6 +451,30 @@ int chunk_store_active_chunks(const chunk_store *s)
     return n;
 }
 
+void chunk_store_for_each(const chunk_store *s,
+                          void (*cb)(int x, int y, void *ctx), void *ctx)
+{
+    if (s == NULL || cb == NULL) {
+        return;
+    }
+    for (chunk *c = s->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        /* Each 64-bit word covers 64 consecutive row-major indices, i.e.
+         * 4 rows of 16 cells. Walk the set bits with trailing-zero count. */
+        for (int w = 0; w < CHUNK_WORDS; w++) {
+            uint64_t word = c->words[w];
+            while (word != 0) {
+                int bit = __builtin_ctzll(word);
+                word &= word - 1;
+                int idx = w * 64 + bit;
+                cb(cx * CHUNK_CELLS + (idx & (CHUNK_CELLS - 1)),
+                   cy * CHUNK_CELLS + (idx >> CHUNK_SHIFT), ctx);
+            }
+        }
+    }
+}
+
 /* Empty a store completely: every chunk goes back to the pool, the hash
  * table is reset to all-NULL (tombstones dropped, count reset). Keeps
  * the table allocation so repeated resets stay cheap. */

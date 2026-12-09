@@ -39,4 +39,8 @@ void chunk_store_step(chunk_store *cur, chunk_store *next);
 /* Number of non-empty chunks currently stored. */
 int chunk_store_active_chunks(const chunk_store *s);
 
+/* Visit every alive cell exactly once, in arbitrary order. */
+void chunk_store_for_each(const chunk_store *s,
+                          void (*cb)(int x, int y, void *ctx), void *ctx);
+
 #endif /* CHUNKS_H */
