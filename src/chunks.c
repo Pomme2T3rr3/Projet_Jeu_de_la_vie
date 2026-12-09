@@ -64,6 +64,17 @@ static inline int64_t pack_key(int cx, int cy)
     return (int64_t)(((uint64_t)(uint32_t)cx << 32) | (uint32_t)cy);
 }
 
+/* Unpack the chunk coordinates stored in a key (inverse of pack_key). */
+static inline int unpack_cx(int64_t key)
+{
+    return (int32_t)((uint64_t)key >> 32);
+}
+
+static inline int unpack_cy(int64_t key)
+{
+    return (int32_t)(uint32_t)(key & 0xFFFFFFFFu);
+}
+
 /* Fibonacci multiplicative hash, high bits select the slot. */
 static inline size_t hash_key(int64_t key, size_t shift)
 {
@@ -186,6 +197,104 @@ static void active_push(chunk_store *s, chunk *c)
         s->active->prev = c;
     }
     s->active = c;
+}
+
+/* ------------------------------------------------------------------ */
+/* Temporary neighbour-count map, used only while stepping.             */
+/* Maps chunk keys to a 16x16 array of neighbour counts (0..8).        */
+/* Chained open addressing: one hash chain per bucket.                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct count_entry {
+    int64_t key;                            /* packed chunk coords */
+    uint8_t counts[CHUNK_CELLS * CHUNK_CELLS]; /* neighbour counts */
+    struct count_entry *hnext;                 /* hash chain link */
+} count_entry;
+
+typedef struct {
+    count_entry **buckets; /* array of chain heads, power-of-two size */
+    size_t nbuckets;
+    size_t n;              /* number of entries */
+} count_map;
+
+#define COUNT_BUCKETS 1024
+
+static void count_map_init(count_map *m)
+{
+    m->buckets = calloc(COUNT_BUCKETS, sizeof(count_entry *));
+    m->nbuckets = m->buckets != NULL ? COUNT_BUCKETS : 0;
+    m->n = 0;
+}
+
+static void count_map_free(count_map *m)
+{
+    if (m->buckets == NULL) {
+        return;
+    }
+    for (size_t b = 0; b < m->nbuckets; b++) {
+        count_entry *e = m->buckets[b];
+        while (e != NULL) {
+            count_entry *next = e->hnext;
+            free(e);
+            e = next;
+        }
+    }
+    free(m->buckets);
+    m->buckets = NULL;
+}
+
+/* Rehash into a table twice as large. Returns 0 on success. */
+static int count_map_grow(count_map *m)
+{
+    size_t new_nb = m->nbuckets * 2;
+    count_entry **new_buckets = calloc(new_nb, sizeof(count_entry *));
+    if (new_buckets == NULL) {
+        return -1;
+    }
+    size_t new_shift = capacity_shift(new_nb);
+    for (size_t b = 0; b < m->nbuckets; b++) {
+        count_entry *e = m->buckets[b];
+        while (e != NULL) {
+            count_entry *next = e->hnext;
+            size_t j = hash_key(e->key, new_shift);
+            e->hnext = new_buckets[j];
+            new_buckets[j] = e;
+            e = next;
+        }
+    }
+    free(m->buckets);
+    m->buckets = new_buckets;
+    m->nbuckets = new_nb;
+    return 0;
+}
+
+/* Increment the neighbour count of the cell at (x, y), creating the
+ * chunk entry on first touch. On allocation failure the count is simply
+ * skipped (best effort, same policy as chunk_store_set). */
+static void count_add(count_map *m, int x, int y)
+{
+    int64_t key = pack_key(floor_div16(x), floor_div16(y));
+    size_t i = hash_key(key, capacity_shift(m->nbuckets));
+    count_entry *e = m->buckets[i];
+    while (e != NULL && e->key != key) {
+        e = e->hnext;
+    }
+    if (e == NULL) {
+        if ((m->n + 1) * 2 >= m->nbuckets && count_map_grow(m) != 0) {
+            return;
+        }
+        i = hash_key(key, capacity_shift(m->nbuckets));
+        e = malloc(sizeof(count_entry));
+        if (e == NULL) {
+            return;
+        }
+        e->key = key;
+        memset(e->counts, 0, sizeof(e->counts));
+        e->hnext = m->buckets[i];
+        m->buckets[i] = e;
+        m->n++;
+    }
+    e->counts[mod16(y) * CHUNK_CELLS + mod16(x)]++;
 }
 
 chunk_store *chunk_store_new(void)
@@ -340,4 +449,103 @@ int chunk_store_active_chunks(const chunk_store *s)
         n++;
     }
     return n;
+}
+
+/* Empty a store completely: every chunk goes back to the pool, the hash
+ * table is reset to all-NULL (tombstones dropped, count reset). Keeps
+ * the table allocation so repeated resets stay cheap. */
+static void store_reset(chunk_store *s)
+{
+    for (size_t i = 0; i < s->capacity; i++) {
+        chunk *c = s->table[i];
+        if (c != NULL && c != &tombstone_chunk) {
+            c->next = s->free_list;
+            s->free_list = c;
+        }
+        s->table[i] = NULL;
+    }
+    s->count = 0;
+    s->active = NULL;
+    s->population = 0;
+}
+
+void chunk_store_step(chunk_store *cur, chunk_store *next)
+{
+    if (cur == NULL || next == NULL || cur == next) {
+        return;
+    }
+
+    count_map counts;
+    count_map_init(&counts);
+    if (counts.buckets == NULL) {
+        return; /* out of memory: `next` left untouched */
+    }
+
+    /* Phase 1: every alive cell of `cur` increments the neighbour count
+     * of each of its 8 neighbours in the temporary count map. */
+    for (chunk *c = cur->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        for (int by = 0; by < CHUNK_CELLS; by++) {
+            for (int bx = 0; bx < CHUNK_CELLS; bx++) {
+                int idx = by * CHUNK_CELLS + bx;
+                if (((c->words[idx >> 6] >> (idx & 63)) & 1) == 0) {
+                    continue;
+                }
+                int x = cx * CHUNK_CELLS + bx;
+                int y = cy * CHUNK_CELLS + by;
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx != 0 || dy != 0) {
+                            count_add(&counts, x + dx, y + dy);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* `next` must be empty before it receives the new generation. */
+    store_reset(next);
+
+    /* Phase 2: apply B3/S23 to every counted cell and publish the result
+     * into `next`, maintaining popcounts, population and active list. */
+    for (size_t b = 0; b < counts.nbuckets; b++) {
+        for (count_entry *e = counts.buckets[b]; e != NULL; e = e->hnext) {
+            /* Current state of this chunk in `cur` (may be absent). */
+            chunk *src = table_find(cur, e->key);
+
+            uint64_t new_words[CHUNK_WORDS] = {0};
+            int new_pop = 0;
+            for (int idx = 0; idx < CHUNK_CELLS * CHUNK_CELLS; idx++) {
+                int n = e->counts[idx];
+                int alive = 0;
+                if (n == 3) {
+                    alive = 1;               /* birth */
+                } else if (n == 2 && src != NULL &&
+                           ((src->words[idx >> 6] >> (idx & 63)) & 1)) {
+                    alive = 1;               /* survival */
+                }
+                if (alive) {
+                    new_words[idx >> 6] |= (uint64_t)1 << (idx & 63);
+                    new_pop++;
+                }
+            }
+            if (new_pop == 0) {
+                continue;
+            }
+
+            chunk *dst = store_chunk_for(next, unpack_cx(e->key),
+                                         unpack_cy(e->key));
+            if (dst == NULL) {
+                continue; /* out of memory: cells stay dead */
+            }
+            memcpy(dst->words, new_words, sizeof(new_words));
+            dst->popcount = new_pop;
+            next->population += new_pop;
+            active_push(next, dst);
+        }
+    }
+
+    count_map_free(&counts);
 }

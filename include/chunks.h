@@ -30,6 +30,12 @@ void chunk_store_set(chunk_store *s, int x, int y, int alive);
 /* Total number of alive cells, maintained incrementally. */
 long chunk_store_population(const chunk_store *s);
 
+/* Advance one generation: cells in `cur` are stepped with the B3/S23
+ * rule and the result is written into `next` (double buffering).
+ * `cur` and `next` must be two distinct stores; `next` is fully reset
+ * by the call. */
+void chunk_store_step(chunk_store *cur, chunk_store *next);
+
 /* Number of non-empty chunks currently stored. */
 int chunk_store_active_chunks(const chunk_store *s);
 

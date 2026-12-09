@@ -15,6 +15,7 @@
 #include <stdlib.h>
 
 #include "chunks.h"
+#include "dense.h"
 
 static void test_set_get_basic(void)
 {
@@ -163,12 +164,188 @@ static void test_hash_stress(void)
     printf("test_hash_stress: OK\n");
 }
 
+static void test_step_still_life(void)
+{
+    /* A 2x2 block straddling the origin must stay frozen forever. */
+    chunk_store *cur = chunk_store_new();
+    chunk_store *next = chunk_store_new();
+    assert(cur != NULL && next != NULL);
+
+    chunk_store_set(cur, -1, -1, 1);
+    chunk_store_set(cur, -1, 0, 1);
+    chunk_store_set(cur, 0, -1, 1);
+    chunk_store_set(cur, 0, 0, 1);
+
+    for (int gen = 0; gen < 10; gen++) {
+        chunk_store_step(cur, next);
+        /* Swap roles: the stepped store becomes the input of the next
+         * generation (double-buffer ping-pong). */
+        chunk_store *tmp = cur;
+        cur = next;
+        next = tmp;
+        assert(chunk_store_population(cur) == 4);
+        assert(chunk_store_get(cur, -1, -1) == 1);
+        assert(chunk_store_get(cur, -1, 0) == 1);
+        assert(chunk_store_get(cur, 0, -1) == 1);
+        assert(chunk_store_get(cur, 0, 0) == 1);
+        assert(chunk_store_get(cur, 1, 1) == 0);
+        assert(chunk_store_get(cur, -2, 0) == 0);
+    }
+
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    printf("test_step_still_life: OK\n");
+}
+
+static void test_step_blinker_period2(void)
+{
+    /* A blinker oscillates with period 2; verify against the dense oracle
+     * over several periods, including negative coordinates. */
+    const int w = 64, h = 64;
+    dense_grid g;
+    assert(dense_new(&g, w, h) == 0);
+
+    /* Horizontal blinker centred in the grid. */
+    int cx = w / 2, cy = h / 2;
+    dense_set(&g, cx - 1, cy, 1);
+    dense_set(&g, cx, cy, 1);
+    dense_set(&g, cx + 1, cy, 1);
+
+    chunk_store *cur = chunk_store_new();
+    chunk_store *next = chunk_store_new();
+    assert(cur != NULL && next != NULL);
+    for (int i = 0; i < 3; i++) {
+        chunk_store_set(cur, cx - 1 + i, cy, 1);
+    }
+
+    for (int gen = 0; gen < 8; gen++) {
+        chunk_store_step(cur, next);
+        chunk_store *tmp = cur;
+        cur = next;
+        next = tmp;
+        dense_step(&g);
+
+        assert(chunk_store_population(cur) == dense_population(&g));
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                assert(chunk_store_get(cur, x, y) == dense_get(&g, x, y));
+            }
+        }
+    }
+
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    dense_free(&g);
+    printf("test_step_blinker_period2: OK\n");
+}
+
+static void test_step_glider_negative_coords(void)
+{
+    /* A glider starting at negative coordinates travels diagonally.
+     * The dense oracle runs the same pattern shifted to positive
+     * coordinates; Conway's rule is translation invariant, so the two
+     * populations must agree on every generation. */
+    const int w = 96, h = 96;
+    dense_grid g;
+    assert(dense_new(&g, w, h) == 0);
+
+    /* Standard glider, centred around the origin (negative coords). */
+    const int gx[5] = { 1, 2, 0, 1, 2 };
+    const int gy[5] = { 0, 1, 2, 2, 2 };
+    const int ox = 40, oy = 40; /* shift applied to the dense grid only */
+
+    chunk_store *cur = chunk_store_new();
+    chunk_store *next = chunk_store_new();
+    assert(cur != NULL && next != NULL);
+    for (int i = 0; i < 5; i++) {
+        /* Chunk store side: negative coordinates around the origin. */
+        chunk_store_set(cur, gx[i] - 2, gy[i] - 2, 1);
+        /* Dense oracle side: same pattern shifted to positive coords. */
+        dense_set(&g, gx[i] + ox, gy[i] + oy, 1);
+    }
+
+    for (int gen = 0; gen < 40; gen++) {
+        chunk_store_step(cur, next);
+        chunk_store *tmp = cur;
+        cur = next;
+        next = tmp;
+        dense_step(&g);
+        /* A glider keeps its 5 cells forever: both engines must agree. */
+        assert(chunk_store_population(cur) == dense_population(&g));
+        assert(chunk_store_population(cur) == 5);
+    }
+
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    dense_free(&g);
+    printf("test_step_glider_negative_coords: OK\n");
+}
+
+static void test_step_random_soup_vs_dense(void)
+{
+    /* Deterministic random soup stepped on both engines for 30
+     * generations; the grids must agree cell by cell. Conway cells
+     * spread at most one cell per generation, so the soup is kept
+     * `margin` cells away from the dense border with margin > number
+     * of generations: no cell can ever leave the rectangle, and the
+     * infinite chunk store then agrees with the finite dense grid
+     * everywhere. */
+    const int w = 128, h = 128;
+    const int margin = 40;
+    dense_grid g;
+    assert(dense_new(&g, w, h) == 0);
+
+    chunk_store *cur = chunk_store_new();
+    chunk_store *next = chunk_store_new();
+    assert(cur != NULL && next != NULL);
+
+    uint64_t seed = 987654321ULL;
+    for (int y = margin; y < h - margin; y++) {
+        for (int x = margin; x < w - margin; x++) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            int alive = (int)((seed >> 40) & 1); /* ~50% density */
+            dense_set(&g, x, y, alive);
+            chunk_store_set(cur, x, y, alive);
+        }
+    }
+
+    for (int gen = 0; gen < 30; gen++) {
+        chunk_store_step(cur, next);
+        chunk_store *tmp = cur;
+        cur = next;
+        next = tmp;
+        dense_step(&g);
+        if (chunk_store_population(cur) != dense_population(&g)) {
+            fprintf(stderr, "soup divergence at gen %d: chunk=%ld dense=%d\n",
+                    gen, chunk_store_population(cur), dense_population(&g));
+            break;
+        }
+    }
+    assert(chunk_store_population(cur) == dense_population(&g));
+
+    /* Full cell-by-cell parity on the final generation. */
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            assert(chunk_store_get(cur, x, y) == dense_get(&g, x, y));
+        }
+    }
+
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    dense_free(&g);
+    printf("test_step_random_soup_vs_dense: OK\n");
+}
+
 int main(void)
 {
     test_set_get_basic();
     test_chunk_boundary_block();
     test_population_and_active();
     test_hash_stress();
+    test_step_still_life();
+    test_step_blinker_period2();
+    test_step_glider_negative_coords();
+    test_step_random_soup_vs_dense();
     printf("All chunk store tests passed.\n");
     return 0;
 }
