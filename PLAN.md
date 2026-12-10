@@ -1,11 +1,12 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
-> **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `0e8ea1a` ("Add themes, animated UI and persistent
-> settings"). L'état git doit être propre (aucune modification non commitée)
-> si la session précédente s'est terminée correctement. **Les étapes 1–14 sont
-> DONE** (l'étape 14 est commitée dans le commit suivant ce checkpoint) ; la
-> suite est décrite dans « ÉTAPE EN COURS ».
+> **Checkpoint du 2026-12-10 (fin de session, étape 15 pas encore codée).**
+> Lire ce fichier EN PREMIER pour reprendre. Dernier commit fonctionnel :
+> `97ef0e6` ("Add built-in B/S rules in C engine with 25 GUI presets"), suivi
+> du commit checkpoint PLAN.md (HEAD après cette session). L'état git doit être
+> propre. **Les étapes 1–14 sont DONE** ; l'étape 15 (RLE import/export) est
+> explorée mais **aucun code RLE n'est écrit** — voir « ÉTAPE 15 — À FAIRE »
+> ci-dessous pour le plan détaillé avec numéros de ligne.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -49,7 +50,7 @@ du PDF est explicitement levée, pygame a été choisi.
 | 11 | API de step par lots (`chunk_store_step_n`) | DONE `de801da` |
 | 12 | GUI moderne + catalogue de motifs | DONE `35fe725` |
 | 13 | Thèmes (20), réglages persistants, animations, menu F1 | DONE `0e8ea1a` |
-| 14 | Règles B/S intégrées côté C + 25 préréglages GUI | DONE (ce commit) |
+| 14 | Règles B/S intégrées côté C + 25 préréglages GUI | DONE `97ef0e6` |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -322,12 +323,71 @@ Travail réalisé :
    tests `tests/test_rule.c`, 25 préréglages dans `gui/rule_presets.py`,
    champ personnalisé `B.../S...` validé par le moteur C.
 2. Import/export RLE (module Python + tests, drag & drop, règle du fichier).
+   **EXPLORÉ, À CODER — voir la section dédiée ci-dessous.**
 3. Édition à la souris (peindre/effacer, pinceau, pause auto), undo/redo,
    sauvegarde du motif édité.
 4. Hash d'état + clone C, snapshots/timeline, détection de période et
    auto-pause.
 5. Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
    ASan/packaging, README/PLAN à jour.
+
+## ÉTAPE 15 — À FAIRE : import/export RLE
+
+**État au checkpoint : exploration TERMINÉE, aucun code RLE écrit.**
+Extension auto-imposée (pas dans le PDF du sujet ; `savetype` reste strictement
+`sparse|dense` côté C, donc l'export RLE est 100 % côté Python).
+
+### Design acté (ne pas rouvrir les débats sans raison)
+
+- **Parsing RLE en Python** : nouveau module `gui/rle_format.py` pur
+  (parse + serialize). Support : commentaires `#`, en-têtes `x =`, `y =`,
+  `rule =`, longueurs de run (digits), symboles `b` (mort) / `o` (vivant) /
+  `$` (fin de ligne, avec compteur) / `!` (fin de fichier).
+- **Chargement en masse côté C** : ajouter l'API publique
+  `long chunk_store_set_cells(chunk_store *s, const int *cells, long n)`
+  (`cells` = tableau plat de 2n ints : x0,y0,x1,y1,... ; retourne le nombre
+  de cellules posées, -1 si OOM). Motif : chargement atomique comme
+  `src/pattern.c` `load_sparse_rest` (tout parser avant de toucher au store).
+  Miroir ctypes dans `gui/life_gui.py` (~ligne 100-153,区和 autres déclarations)
+  + test dans `tests/test_chunks.c`. Alternative écartée : appels FFI par
+  cellule (lents) ou fichier `.sparse` temporaire (laid).
+- **`apply_rle_rule`** (réglage persistant, défaut True, déjà présent dans
+  `gui/app_settings.py`) : si un `.rle` importé contient un en-tête `rule =`
+  et que le réglage est actif → `set_bs_rule(spec)` (gui/life_gui.py ~ligne
+  779, gère déjà la validation via le moteur C).
+- **Catalogue** : le scan de secours ne filtre que `.sparse` (~ligne 288) →
+  accepter aussi `.rle`. `sparse_cell_count` (~ligne 299) ne marche que sur
+  le format sparse → pour `.rle` renvoyer `None` ou compter via le parseur.
+- **Drag & drop** : pygame 2.6.1 = SDL2, support DROPFILE incertain → tester
+  `hasattr(pygame, "DROPFILE")` à l'exécution et dégrader proprement.
+  Événements à gérer dans `handle_events` (~ligne 1143).
+- **Export** : intercepter dans `finish()` (~ligne 675-685) tout chemin de
+  sauvegarde finissant par `.rle` → `chunk_store_dump_rect` sur la bbox →
+  sérialiser en Python. Pas de changement C (savetype reste sparse|dense).
+
+### Points d'intégration GUI (numéros de ligne AVANT toute modification)
+
+- `gui/life_gui.py` : déclarations ctypes ~100-153 ; scan catalogue ~288 ;
+  `sparse_cell_count` ~299 ; `new_stores` ~534 ; `load_pattern` ~578
+  (intercepter `.rle` ici) ; `replace_stores` ~610 ; `finish()` ~675-685 ;
+  `set_bs_rule` ~779 ; lignes `apply_rle_rule` ~1080 et ~2043 ;
+  `handle_events` ~1143 ; `run()` ~2157.
+- `include/chunks.h` + `src/chunks.c` : API bulk à ajouter (`chunk_store_set`
+  est à src/chunks.c:368 ; helpers internes disponibles : `store_chunk_for`,
+  `table_find`, `pack_key`, `floor_div16`, `mod16`).
+- `src/pattern.c` : précédent du chargement atomique à respecter.
+- Tests C : `tests/test_chunks.c` ; tests Python headless : `$env:SDL_VIDEODRIVER="dummy"`.
+
+### Ordre d'attaque (commit après chaque sous-étape verte)
+
+1. C : `chunk_store_set_cells` (+ test) → `mingw32-make test` → commit.
+2. Python : `gui/rle_format.py` (parse + serialize) + tests headless → commit.
+3. Câblage GUI : `.rle` dans `load_pattern`, filtre catalogue,
+   `apply_rle_rule`, export `.rle` dans `finish()`, DROPFILE si dispo →
+   tests headless → commit.
+4. Motivos `.rle` d'exemple dans `patterns/` (éviter de dupliquer les entrées
+   `.sparse` du catalogue), mise à jour README/PLAN, commit.
+
 
 ## État final du projet
 
