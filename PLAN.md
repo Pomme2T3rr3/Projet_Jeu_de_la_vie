@@ -254,9 +254,11 @@ seulement si le gain justifie la complexité (optionnel).
   Test sans fenêtre : `$env:SDL_VIDEODRIVER="dummy"` avant de lancer.
 - pygame (déjà installé, 2.6.1) : `python -m pip install pygame` si besoin.
 - Benchmark (étape 9) : `mingw32-make bench` puis `bin/bench.exe`.
-- Exemple de config :
+- Exemple fourni à la racine : `sim.conf` + `rpentomino.sparse`
+  (`python gui/life_gui.py -c sim.conf` ou `bin/life.exe -c sim.conf`).
+  Autre exemple de config :
   ```
-  file=glider.sparse
+  file=rpentomino.sparse
   fps=30
   step=1
   end=100
