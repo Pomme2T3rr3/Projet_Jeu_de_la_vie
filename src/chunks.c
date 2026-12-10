@@ -765,3 +765,21 @@ void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule)
 
     step_life(cur, next);
 }
+
+long chunk_store_step_n(chunk_store **cur, chunk_store **next, rule_fn rule,
+                        long count)
+{
+    if (cur == NULL || next == NULL || *cur == NULL || *next == NULL ||
+        *cur == *next || count < 0) {
+        return 0;
+    }
+    long done = 0;
+    while (done < count) {
+        chunk_store_step(*cur, *next, rule);
+        chunk_store *tmp = *cur;
+        *cur = *next;
+        *next = tmp;
+        done++;
+    }
+    return done;
+}

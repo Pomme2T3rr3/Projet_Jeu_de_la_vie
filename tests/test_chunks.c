@@ -336,6 +336,69 @@ static void test_step_random_soup_vs_dense(void)
     printf("test_step_random_soup_vs_dense: OK\n");
 }
 
+static void test_step_n_batch(void)
+{
+    /* chunk_store_step_n must produce the same result as manual stepping
+     * and must leave the latest generation in *cur (usable by a renderer),
+     * whatever the parity of the batch size. */
+    const int gx[5] = { 1, 2, 0, 1, 2 };
+    const int gy[5] = { 0, 1, 2, 2, 2 };
+
+    chunk_store *cur = chunk_store_new();
+    chunk_store *next = chunk_store_new();
+    chunk_store *ref = chunk_store_new();
+    chunk_store *ref_next = chunk_store_new();
+    assert(cur && next && ref && ref_next);
+    for (int i = 0; i < 5; i++) {
+        chunk_store_set(cur, gx[i], gy[i], 1);
+        chunk_store_set(ref, gx[i], gy[i], 1);
+    }
+
+    /* Manual reference: 7 generations. */
+    for (int i = 0; i < 7; i++) {
+        chunk_store_step(ref, ref_next, NULL);
+        chunk_store *tmp = ref;
+        ref = ref_next;
+        ref_next = tmp;
+    }
+
+    /* One call. */
+    assert(chunk_store_step_n(&cur, &next, NULL, 7) == 7);
+    assert(chunk_store_population(cur) == chunk_store_population(ref));
+    assert(chunk_store_population(cur) == 5);
+
+    const int w = 24, h = 24;
+    unsigned char *a = malloc((size_t)w * h);
+    unsigned char *b = malloc((size_t)w * h);
+    assert(a != NULL && b != NULL);
+    chunk_store_dump_rect(cur, -8, -8, w, h, a);
+    chunk_store_dump_rect(ref, -8, -8, w, h, b);
+    for (int i = 0; i < w * h; i++) {
+        assert(a[i] == b[i]);
+    }
+
+    /* Zero generations and invalid arguments are harmless. */
+    chunk_store *saved_cur = cur, *saved_next = next;
+    assert(chunk_store_step_n(&cur, &next, NULL, 0) == 0);
+    assert(cur == saved_cur && next == saved_next);
+    assert(chunk_store_step_n(NULL, &next, NULL, 3) == 0);
+    assert(chunk_store_step_n(&cur, NULL, NULL, 3) == 0);
+    assert(chunk_store_step_n(&cur, &cur, NULL, 3) == 0);
+
+    /* An odd-sized batch at the end leaves the result in *cur. */
+    assert(chunk_store_step_n(&cur, &next, NULL, 1) == 1);
+    assert(chunk_store_population(cur) == 5);
+    assert(chunk_store_get(cur, 0, 0) >= 0); /* readable, no crash */
+
+    free(a);
+    free(b);
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    chunk_store_free(ref);
+    chunk_store_free(ref_next);
+    printf("test_step_n_batch: OK\n");
+}
+
 static void test_dump_rect(void)
 {
     /* Compare the rectangle dump against individual get calls, including
@@ -396,6 +459,7 @@ int main(void)
     test_step_blinker_period2();
     test_step_glider_negative_coords();
     test_step_random_soup_vs_dense();
+    test_step_n_batch();
     test_dump_rect();
     printf("All chunk store tests passed.\n");
     return 0;

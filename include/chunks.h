@@ -38,6 +38,14 @@ long chunk_store_population(const chunk_store *s);
  * must be two distinct stores; `next` is fully reset by the call. */
 void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule);
 
+/* Advance up to `count` generations in one call and update both store
+ * pointers so that, after the call, *cur holds the latest generation and
+ * *next the spare buffer. Returns the number of generations actually
+ * computed (0 when an argument is invalid). This avoids one FFI/Python
+ * call per generation when running a simulation at high speed. */
+long chunk_store_step_n(chunk_store **cur, chunk_store **next, rule_fn rule,
+                        long count);
+
 /* Number of non-empty chunks currently stored. */
 int chunk_store_active_chunks(const chunk_store *s);
 
