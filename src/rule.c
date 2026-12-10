@@ -76,7 +76,9 @@ rule_module *rule_module_open(const char *path)
         return NULL;
     }
     m->lib = lib;
-    m->fn = (rule_fn)sym;
+    /* FARPROC is a generic function pointer; go through void* so the
+     * compiler does not flag -Wcast-function-type. */
+    m->fn = (rule_fn)(void *)sym;
 #else
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (lib == NULL) {
