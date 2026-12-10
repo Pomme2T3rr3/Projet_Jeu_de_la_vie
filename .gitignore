@@ -57,3 +57,8 @@ bin/
 # Python
 __pycache__/
 *.pyc
+
+# User settings and recordings
+life_settings.json
+exports/
+recordings/

@@ -47,6 +47,7 @@ du PDF est explicitement levée, pygame a été choisi.
 | 10 | Packaging (README + validation finale) | DONE `9a9bfc5` |
 | 11 | API de step par lots (`chunk_store_step_n`) | DONE `de801da` |
 | 12 | GUI moderne + catalogue de motifs | DONE `35fe725` |
+| 13 | Thèmes (20), réglages persistants, animations, menu F1 | DONE (commit suivant) |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -287,20 +288,53 @@ Travail réalisé :
   soupe aléatoire), chemins de rendu à plusieurs zooms, benchmarks de
   réactivité, sauvegarde `end`+`save`, règle HighLife. `make test` vert.
 
+## ÉTAPE 13 — DONE (thèmes, réglages, animations)
+
+Travail réalisé :
+
+- `gui/ui_themes.py` : 20 palettes complètes (même jeu de clés), previews
+  `swatch`, interpolation `mix`, contraste `readable_ink` ; `apply(C, name)`
+  remplit la classe de palette existante sans toucher aux helpers de dessin.
+- `gui/app_settings.py` : petit magasin JSON avec valeurs par défaut, merge
+  tolérant, validation de type et écriture atomique (`.tmp` + `os.replace`).
+- `gui/life_gui.py` : fond dégradé + trois halos animés, easing des boutons,
+  fondu lors d'un changement de thème, pulsation du bouton lecture, halo des
+  cellules optionnel, panneaux translucides, engrenage animé.
+- Menu de réglages modal (F1 / engrenage) : onglets Appearance, Simulation,
+  Editing, About ; grille de thèmes avec previews, switches animations /
+  grille / glow, règle et options futures, tailles de pinceau, reset.
+- Persistance : `life_settings.json` (thème, motif courant, vitesse, MAX,
+  taille de fenêtre, pinceau, options, mode record) ; restaurée au démarrage.
+  Options CLI : `--theme`, `--settings`, `--no-settings`, `--list-themes`,
+  `--width/--height` par défaut depuis les réglages.
+- Tests headless : les 20 thèmes rendent sans erreur, toggles/brush via le
+  modal, persistance et restauration inter-sessions, reset, rendu avec glow
+  et grille à plusieurs zooms. Phase 1 verte, `make test` inchangé.
+
+## ÉTAPE EN COURS — extensions (dans cet ordre)
+
+1. Règles B/S intégrées côté C (`rule.h`/`rule.c` : parser `B3/S23`, tests),
+   sélecteur de préréglages dans l'onglet Simulation.
+2. Import/export RLE (module Python + tests, drag & drop, règle du fichier).
+3. Édition à la souris (peindre/effacer, pinceau, pause auto), undo/redo,
+   sauvegarde du motif édité.
+4. Hash d'état + clone C, snapshots/timeline, détection de période et
+   auto-pause.
+5. Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
+   ASan/packaging, README/PLAN à jour.
+
 ## État final du projet
 
-Toutes les étapes prévues (1 à 12) sont terminées. Le projet compile sans
-warning, tous les tests passent, la cible de performance est atteinte sur les
-motifs creux (~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne.
+Les étapes 1 à 13 sont terminées. Le projet compile sans warning, tous les
+tests passent, la cible de performance est atteinte sur les motifs creux
+(~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne.
 
-Extensions possibles (non requises, à faire seulement si demandé) :
-- édition de cellules à la souris dans la GUI (clic = toggle) ;
+Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
-- SIMD AVX2 (complexité élevée, gain à mesurer) ;
-- export/sauvegarde d'un motif depuis la GUI (le chargement est fait).
+- SIMD AVX2 (complexité élevée, gain à mesurer).
 
 En cas de reprise : lire `AGENTS.md` + ce fichier, lancer `make test`,
-puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
+puis reprendre « ÉTAPE EN COURS » ci-dessus.
 
 ## Commandes utiles
 

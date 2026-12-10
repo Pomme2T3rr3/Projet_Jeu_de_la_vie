@@ -37,7 +37,9 @@ warning.
 python gui/life_gui.py                    # catalogue intégré, R-pentomino
 python gui/life_gui.py -c sim.conf        # motif et règle d'un fichier de config
 python gui/life_gui.py --pattern acorn    # motif du catalogue
+python gui/life_gui.py --theme nord       # thème pour cette session
 python gui/life_gui.py --list-patterns    # liste les motifs disponibles
+python gui/life_gui.py --list-themes      # liste les thèmes disponibles
 ```
 
 À lancer depuis la racine du projet (les chemins `file=`, `rule=`, `save=`
@@ -59,7 +61,28 @@ défilante regroupant les motifs par catégorie.
 | `F` / `Home` | cadre le motif courant |
 | molette | zoom autour du curseur (jusqu'à 64 px/cellule) |
 | clic-glisser / flèches | déplacement de la vue |
-| Échap | quitter |
+| `F1` / engrenage | ouvre les réglages |
+| Échap | quitter (ou fermer les réglages) |
+
+### Thèmes et réglages
+
+`F1` (ou l'engrenage de la barre latérale) ouvre un menu de réglages
+persistant, organisé en quatre onglets :
+
+- **Appearance** : 20 thèmes (Midnight, Pure Black, Snow, Gruvbox, Catppuccin
+  Mocha/Latte, Tokyo Night, Dracula, Nord, One Dark, Solarized Dark/Light,
+  Monokai, Synthwave, Rose Pine, Everforest, Kanagawa, Cyberpunk, Paper, Deep
+  Ocean), animations de fond/hover, grille et halo des cellules.
+- **Simulation** : règle courante, détection de cycles, timeline,
+  pause automatique à l'extinction, prise en compte de la règle des fichiers
+  RLE (les options seront câblées dans les phases suivantes).
+- **Editing** : taille du pinceau pour l'édition à la souris.
+- **About** : raccourcis et version.
+
+Les changements sont appliqués immédiatement et enregistrés dans
+`life_settings.json` (thème, motif courant, vitesse, taille de fenêtre,
+options). `--settings fichier.json` choisit un autre fichier et
+`--no-settings` désactive la persistance.
 
 Le HUD affiche la génération, la population, le débit mesuré et les fps.
 La vitesse cible est découplée du rendu : la simulation exécute des lots de
@@ -179,7 +202,7 @@ savetype=sparse
 include/   en-têtes publics (chunks, dense, pattern, rule, sim_config)
 src/       moteur C + CLI
 tests/     suites de tests + DLL de règle HighLife
-gui/       interface pygame (ctypes)
+gui/       interface pygame (ctypes), thèmes et réglages persistants
 patterns/  catalogue de motifs .sparse (catalog.txt)
 bench/     harnais de performance
 bin/       artefacts de compilation (ignoré par git)

@@ -36,6 +36,9 @@ try:
 except ImportError:
     sys.exit("error: pygame is required (python -m pip install pygame)")
 
+import app_settings
+import ui_themes
+
 # ---------------------------------------------------------------------------
 # C engine bindings
 # ---------------------------------------------------------------------------
@@ -62,17 +65,26 @@ FOREACH_CB = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int,
 
 
 def load_engine():
-    """Locate bin/liblife.dll and declare every prototype used here."""
+    """Locate the shared library and declare every prototype used here."""
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(here)
-    candidates = [
-        os.path.join(root, "bin", "liblife.dll"),
-        os.path.join(os.getcwd(), "bin", "liblife.dll"),
-        os.path.join("bin", "liblife.dll"),
-    ]
-    path = next((p for p in candidates if os.path.exists(p)), None)
+    suffixes = (".dll",) if sys.platform == "win32" else (
+        (".dylib", ".so") if sys.platform == "darwin" else (".so", ".dll"))
+    bases = []
+    if getattr(sys, "frozen", False):
+        bases.append(getattr(sys, "_MEIPASS", root))
+    bases.extend([root, os.getcwd(), "."])
+    path = None
+    for base in bases:
+        for suffix in suffixes:
+            candidate = os.path.join(base, "bin", "liblife" + suffix)
+            if os.path.exists(candidate):
+                path = candidate
+                break
+        if path:
+            break
     if path is None:
-        sys.exit("error: cannot find bin/liblife.dll (run mingw32-make)")
+        sys.exit("error: cannot find bin/liblife (run mingw32-make)")
 
     lib = ctypes.CDLL(path)
 
@@ -130,7 +142,7 @@ def load_engine():
 # ---------------------------------------------------------------------------
 
 class C:
-    """Dark, modern palette."""
+    """Mutable palette filled from the selected theme in ui_themes."""
     bg_top = (9, 12, 20)
     bg_bot = (16, 21, 33)
     panel = (17, 22, 34)
@@ -150,6 +162,10 @@ class C:
     cell = (74, 222, 128)
     grid = (17, 24, 35)
     chunk_grid = (30, 41, 58)
+    glow = (74, 222, 128)
+
+
+ui_themes.apply(C, ui_themes.DEFAULT)
 
 
 def clamp(v, lo, hi):
@@ -204,16 +220,16 @@ class PatternEntry:
 
 
 def make_icon():
-    """Small taskbar icon: a glider on a dark rounded square."""
+    """Small taskbar icon: a glider on a rounded theme-coloured square."""
     icon = pygame.Surface((32, 32), pygame.SRCALPHA)
-    pygame.draw.rect(icon, (12, 17, 27), icon.get_rect(), border_radius=7)
-    pygame.draw.rect(icon, (36, 47, 66), icon.get_rect(), width=1,
+    pygame.draw.rect(icon, C.panel, icon.get_rect(), border_radius=7)
+    pygame.draw.rect(icon, C.border, icon.get_rect(), width=1,
                      border_radius=7)
     cells = [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)]
     size = 6
     ox, oy = 7, 7
     for x, y in cells:
-        pygame.draw.rect(icon, (74, 222, 128),
+        pygame.draw.rect(icon, C.cell,
                          (ox + x * size, oy + y * size, size - 1, size - 1),
                          border_radius=1)
     return icon
@@ -326,6 +342,19 @@ class App:
         self.save_dense = cfg["save_dense"]
         self.rule_path = cfg["rule"]
 
+        # Settings and theme must exist before any palette is used.
+        enabled = getattr(args, "settings", True)
+        self.settings_path = None
+        if enabled:
+            self.settings_path = (getattr(args, "settings_file", None) or
+                                  os.path.join(root, "life_settings.json"))
+        self.settings = app_settings.load(self.settings_path)
+        theme = getattr(args, "theme", None) or self.settings["theme"]
+        if theme not in ui_themes.BY_NAME:
+            theme = ui_themes.DEFAULT
+        self.theme_name = theme
+        self.theme = ui_themes.apply(C, theme)
+
         self.rule_mod = None
         self.rule_fn = None
         if self.rule_path:
@@ -334,6 +363,8 @@ class App:
             if not self.rule_mod:
                 sys.exit("error: cannot load rule '%s'" % self.rule_path)
             self.rule_fn = lib.rule_module_get(self.rule_mod)
+        self.rule_label = (os.path.basename(self.rule_path)
+                           if self.rule_path else "Life (B3/S23)")
 
         self.cur = None
         self.nxt = None
@@ -342,8 +373,13 @@ class App:
         self.running = True
         self.extinct_reported = False
 
-        self.target_speed = float(clamp(cfg["speed"], 1, 1_000_000))
-        self.max_mode = bool(getattr(args, "max_speed", False))
+        base_speed = cfg["speed"]
+        if getattr(args, "speed", None) is None and not getattr(
+                args, "config", None):
+            base_speed = self.settings["speed"]
+        self.target_speed = float(clamp(base_speed, 1, 1_000_000))
+        self.max_mode = bool(getattr(args, "max_speed", False) or (
+            not getattr(args, "config", None) and self.settings["max_mode"]))
         self.accumulator = 0.0
         self.max_batch = 100
         self.gen_cost = 50e-6  # conservative seconds/generation estimate
@@ -366,6 +402,7 @@ class App:
         self.pattern_source = None
         self.toast_text = ""
         self.toast_until = 0.0
+        self.toast_start = 0.0
 
         self.fonts = make_fonts()
         self.buttons = []
@@ -377,10 +414,37 @@ class App:
         self._gradient_size = None
         self._cursor_hand = False
 
+        # Settings dialog and animation state.
+        self.settings_open = False
+        self.settings_tab = "Appearance"
+        self.settings_hits = []
+        self.settings_tabs = []
+        self.settings_modal = None
+        self.settings_content = None
+        self.settings_close_rect = None
+        self.settings_scroll = 0.0
+        self.settings_scroll_max = 0.0
+        self._resume_after_settings = False
+        self.gear_rect = None
+        self._blobs = None
+        self._blobs_size = None
+        self._hover_amt = {}
+        self._frame_dt = 1.0 / 60.0
+        self._last_draw = time.perf_counter()
+        self._theme_fade = None
+        self._theme_fade_at = 0.0
+        self.anim_t0 = time.perf_counter()
+
         self.catalog = read_catalog(root)
+        win = self.settings.get("window")
+        if not (isinstance(win, list) and len(win) == 2 and
+                all(isinstance(v, int) and v >= 400 for v in win)):
+            win = [1280, 840]
+        want_w = getattr(args, "width", None) or win[0]
+        want_h = getattr(args, "height", None) or win[1]
         info = pygame.display.Info()
-        dw = min(args.width, max(980, info.current_w - 80))
-        dh = min(args.height, max(680, info.current_h - 100))
+        dw = min(want_w, max(720, info.current_w - 80))
+        dh = min(want_h, max(540, info.current_h - 100))
         self.screen = pygame.display.set_mode((dw, dh), pygame.RESIZABLE)
         pygame.display.set_caption("Game of Life - sparse chunks")
         pygame.display.set_icon(make_icon())
@@ -390,6 +454,7 @@ class App:
 
         self.layout()
         self.load_initial_pattern()
+        self.last_time = time.perf_counter()
 
     # -- engine ---------------------------------------------------------
 
@@ -421,6 +486,13 @@ class App:
                 self.load_pattern(path, os.path.basename(path),
                                   running=True)
                 return
+        # Restore the last pattern used with this settings file.
+        last = self.settings.get("last_pattern")
+        if last:
+            for e in self.catalog:
+                if e.key == last:
+                    self.activate_entry(e)
+                    return
         # Default: R-pentomino when available, otherwise the first entry.
         preferred = ("r_pentomino.sparse", "acorn.sparse", "pulsar.sparse")
         for suffix in preferred:
@@ -528,6 +600,7 @@ class App:
         self.max_batch = 100
         self.center_bbox(bb, fit=True)
         self.toast("Loaded %s" % name)
+        self.save_settings()
 
     def reset_pattern(self, keep_running=False):
         source = self.pattern_source
@@ -653,6 +726,114 @@ class App:
             return
         self.target_speed = clamp(self.target_speed * factor, 1, 1_000_000)
 
+    # -- settings, theme and animation ----------------------------------
+
+    def save_settings(self):
+        """Persist the live values into the settings file (best effort)."""
+        if not self.settings_path:
+            return
+        s = self.settings
+        s["theme"] = self.theme_name
+        s["speed"] = float(self.target_speed)
+        s["max_mode"] = bool(self.max_mode)
+        s["last_pattern"] = self.pattern_key
+        try:
+            s["window"] = [self.screen.get_width(),
+                           self.screen.get_height()]
+        except (pygame.error, AttributeError):
+            pass
+        app_settings.save(self.settings_path, s)
+
+    def set_theme(self, name, fade=True):
+        if name not in ui_themes.BY_NAME or name == self.theme_name:
+            return
+        if fade:
+            try:
+                self._theme_fade = self.screen.copy()
+                self._theme_fade_at = time.perf_counter()
+            except pygame.error:
+                self._theme_fade = None
+        self.theme_name = name
+        self.theme = ui_themes.apply(C, name)
+        self.settings["theme"] = name
+        self._gradient = None
+        self._blobs = None
+        self._hover_amt.clear()
+        try:
+            pygame.display.set_icon(make_icon())
+        except pygame.error:
+            pass
+        self.save_settings()
+
+    def toggle_setting(self, key):
+        if key not in self.settings:
+            return
+        self.settings[key] = not bool(self.settings[key])
+        if key == "animations" and not self.settings[key]:
+            self._hover_amt.clear()
+        self.save_settings()
+        self.layout()
+
+    def open_settings(self, tab=None):
+        if self.settings_open:
+            return
+        self._resume_after_settings = self.running
+        self.running = False
+        self.settings_open = True
+        if tab:
+            self.settings_tab = tab
+        self.settings_scroll = 0.0
+        self.layout()
+
+    def close_settings(self):
+        if not self.settings_open:
+            return
+        self.settings_open = False
+        if self._resume_after_settings and not self.done:
+            self.running = True
+        self._resume_after_settings = False
+        self.save_settings()
+        self.layout()
+
+    def reset_settings(self):
+        win = [self.screen.get_width(), self.screen.get_height()]
+        self.settings = dict(app_settings.DEFAULTS)
+        self.settings["window"] = win
+        self.settings["recent"] = []
+        self.set_theme(self.settings["theme"])
+        self.save_settings()
+        self.layout()
+        self.toast("Settings reset to defaults")
+
+    def build_blobs(self):
+        """Cache three soft radial glows used by the animated background."""
+        size = 420
+        blobs = []
+        half = size // 2
+        for color in (C.glow, C.cyan, C.accent):
+            surf = pygame.Surface((size, size), pygame.SRCALPHA)
+            for radius in range(half - 4, 8, -6):
+                t = 1.0 - radius / float(half)
+                alpha = 6 + int(94 * (t ** 1.6))
+                pygame.draw.circle(surf, (*color, alpha), (half, half),
+                                   radius)
+            blobs.append(surf)
+        self._blobs = blobs
+        self._blobs_size = size
+
+    def animate_ui(self, dt):
+        """Ease hover colours; instant when animations are disabled."""
+        if not self.settings["animations"]:
+            for btn in self.buttons:
+                self._hover_amt[btn.action] = (
+                    1.0 if btn.rect.collidepoint(self.hover_pos) else 0.0)
+            return
+        k = 1.0 - math.exp(-18.0 * dt)
+        for btn in self.buttons:
+            target = 1.0 if btn.rect.collidepoint(self.hover_pos) else 0.0
+            old = self._hover_amt.get(btn.action, target)
+            self._hover_amt[btn.action] = old + (target - old) * k
+
     # -- UI layout ------------------------------------------------------
 
     def layout(self):
@@ -744,14 +925,132 @@ class App:
             max_scroll = max(0, self.scroll_content - self.scroll_view)
             self.scroll = clamp(self.scroll, 0, max_scroll)
 
+        self.gear_rect = pygame.Rect(sidebar.right - 40, sidebar.y + 10,
+                                     28, 28)
+        if self.settings_open:
+            self.layout_settings()
+        else:
+            self.settings_modal = None
+            self.settings_hits = []
+
         self._update_cursor()
         return self.rects
 
+    def layout_settings(self):
+        """Geometry for the modal settings dialog and its hit targets."""
+        w, h = self.screen.get_size()
+        mw = min(760, max(480, w - 60))
+        mh = min(620, max(400, h - 50))
+        modal = pygame.Rect(0, 0, mw, mh)
+        modal.center = (w // 2, h // 2)
+        self.settings_modal = modal
+        self.settings_hits = []
+
+        close = pygame.Rect(modal.right - 44, modal.y + 14, 28, 28)
+        self.settings_close_rect = close
+        self.settings_hits.append({"rect": close, "kind": "close",
+                                   "value": None})
+        tab_y = modal.y + 70
+        gap = 8
+        tab_w = min(124, (modal.w - 40 - gap * 3) // 4)
+        self.settings_tabs = []
+        for index, name in enumerate(("Appearance", "Simulation", "Editing",
+                                      "About")):
+            r = pygame.Rect(modal.x + 20 + index * (tab_w + gap), tab_y,
+                            tab_w, 32)
+            self.settings_tabs.append((r, name))
+            self.settings_hits.append({"rect": r, "kind": "tab",
+                                       "value": name})
+
+        content = pygame.Rect(modal.x + 22, tab_y + 46, modal.w - 44,
+                              modal.bottom - 54 - (tab_y + 46))
+        self.settings_content = content
+        footer_y = modal.bottom - 46
+        reset = pygame.Rect(modal.x + 22, footer_y + 8, 152, 28)
+        done = pygame.Rect(modal.right - 22 - 86, footer_y + 8, 86, 28)
+        self.settings_reset_rect = reset
+        self.settings_done_rect = done
+        self.settings_hits.append({"rect": reset, "kind": "reset",
+                                   "value": None})
+        self.settings_hits.append({"rect": done, "kind": "close",
+                                   "value": None})
+
+        tab = self.settings_tab
+        if tab == "Appearance":
+            themes = ui_themes.THEMES
+            cols = 5 if content.w >= 600 else 4
+            g = 8
+            item_w = (content.w - g * (cols - 1)) // cols
+            item_h = 56
+            row_h = item_h + 6
+            rows = (len(themes) + cols - 1) // cols
+            grid_h = rows * row_h
+            toggles = (("animations", "Animated background"),
+                       ("show_grid", "Grid lines"),
+                       ("cell_glow", "Cell glow"))
+            content_h = 6 + grid_h + 10 + len(toggles) * 36
+            self.settings_scroll = clamp(
+                self.settings_scroll, 0, max(0, content_h - content.h))
+            y = content.y + 6 - self.settings_scroll
+            for index, theme in enumerate(themes):
+                col = index % cols
+                row = index // cols
+                r = pygame.Rect(content.x + col * (item_w + g),
+                                y + row * row_h, item_w, item_h)
+                self.settings_hits.append({"rect": r, "kind": "theme",
+                                           "value": theme["name"]})
+            ty = y + grid_h + 10
+            for key, _label in toggles:
+                r = pygame.Rect(content.x, ty, content.w, 32)
+                self.settings_hits.append({"rect": r, "kind": "toggle",
+                                           "value": key})
+                ty += 36
+        elif tab == "Simulation":
+            items = (("rule", "Simulation rule"),
+                     ("cycle_detect", "Detect cycles and auto-pause"),
+                     ("timeline", "Timeline snapshots"),
+                     ("auto_pause_extinct", "Pause when population extinct"),
+                     ("apply_rle_rule", "Apply rule stored in RLE files"))
+            content_h = 20 + len(items) * 40 + 30
+            self.settings_scroll = clamp(
+                self.settings_scroll, 0, max(0, content_h - content.h))
+            ty = content.y + 16 - self.settings_scroll
+            for key, _label in items:
+                r = pygame.Rect(content.x, ty, content.w, 38)
+                self.settings_hits.append({"rect": r,
+                                           "kind": "sim_row",
+                                           "value": key})
+                ty += 40
+        elif tab == "Editing":
+            brushes = (1, 2, 4, 8)
+            content_h = 96 + 120
+            self.settings_scroll = clamp(
+                self.settings_scroll, 0, max(0, content_h - content.h))
+            ty = content.y + 36 - self.settings_scroll
+            for index, size in enumerate(brushes):
+                r = pygame.Rect(content.x + index * 56, ty, 48, 32)
+                self.settings_hits.append({"rect": r, "kind": "brush",
+                                           "value": size})
+            self.settings_scroll_max = max(0, content_h - content.h)
+        else:
+            self.settings_scroll_max = 0
+            self.settings_scroll = 0.0
+            return
+        self.settings_scroll_max = max(0, content_h - content.h)
+
     def _update_cursor(self):
-        hand = any(b.rect.collidepoint(self.hover_pos) for b in self.buttons)
-        if not hand:
-            hand = any(r.collidepoint(self.hover_pos)
-                       for r, _e in self.pattern_rows)
+        if self.settings_open:
+            hand = any(h["rect"].collidepoint(self.hover_pos)
+                       for h in self.settings_hits)
+        else:
+            hand = any(b.rect.collidepoint(self.hover_pos)
+                       for b in self.buttons)
+            if not hand:
+                hand = (self.gear_rect is not None and
+                        self.gear_rect.collidepoint(self.hover_pos))
+            if not hand:
+                hand = any(r.collidepoint(self.hover_pos)
+                           for r, _e in self.pattern_rows)
         if hand != self._cursor_hand:
             self._cursor_hand = hand
             pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hand
@@ -768,6 +1067,7 @@ class App:
                     (max(720, event.w), max(540, event.h)), pygame.RESIZABLE)
                 self._gradient = None
                 self.layout()
+                self.save_settings()
                 continue
             if event.type == pygame.KEYDOWN:
                 if not self.on_key(event):
@@ -789,6 +1089,9 @@ class App:
                 if event.button in (4, 5):  # legacy wheel events
                     self.on_wheel(1 if event.button == 4 else -1)
                     continue
+                if self.settings_open:
+                    self.on_settings_click(event.pos)
+                    continue
                 if event.button == 1:
                     if self.on_click(event.pos):
                         continue
@@ -807,9 +1110,21 @@ class App:
 
     def on_key(self, event):
         key = event.key
+        if self.settings_open:
+            if key == pygame.K_ESCAPE or key == pygame.K_F1:
+                self.close_settings()
+            elif key == pygame.K_TAB:
+                names = ["Appearance", "Simulation", "Editing", "About"]
+                index = (names.index(self.settings_tab) + 1) % len(names)
+                self.settings_tab = names[index]
+                self.settings_scroll = 0.0
+                self.layout()
+            return True
         if key == pygame.K_ESCAPE:
             return False
-        if key == pygame.K_SPACE:
+        if key == pygame.K_F1:
+            self.open_settings()
+        elif key == pygame.K_SPACE:
             self.do_action("toggle")
         elif key == pygame.K_s:
             self.do_action("step")
@@ -836,6 +1151,12 @@ class App:
     def on_wheel(self, delta):
         if delta == 0:
             return
+        if self.settings_open:
+            self.settings_scroll = clamp(
+                self.settings_scroll - delta * 42, 0,
+                self.settings_scroll_max)
+            self.layout()
+            return
         pos = pygame.mouse.get_pos()
         if self.rects["sidebar"].collidepoint(pos):
             self.scroll -= delta * 54
@@ -858,11 +1179,55 @@ class App:
             self.speed_drag = True
             self.drag_speed_to(pos[0])
             return True
+        if self.gear_rect is not None and self.gear_rect.collidepoint(pos):
+            self.open_settings()
+            return True
         for rect, entry in self.pattern_rows:
             if rect.collidepoint(pos):
                 self.activate_entry(entry)
                 return True
         return False
+
+    def on_settings_click(self, pos):
+        modal = self.settings_modal
+        if modal is None:
+            return False
+        if not modal.collidepoint(pos):
+            self.close_settings()
+            return True
+        for hit in self.settings_hits:
+            rect = hit["rect"]
+            if not rect.collidepoint(pos):
+                continue
+            kind = hit["kind"]
+            value = hit["value"]
+            if kind == "theme":
+                if not self.settings_content.colliderect(rect):
+                    continue
+                self.set_theme(value)
+            elif kind == "toggle":
+                if not self.settings_content.colliderect(rect):
+                    continue
+                self.toggle_setting(value)
+            elif kind == "tab":
+                self.settings_tab = value
+                self.settings_scroll = 0.0
+                self.layout()
+            elif kind == "brush":
+                self.settings["brush"] = int(value)
+                self.save_settings()
+                self.layout()
+            elif kind == "sim_row":
+                if value == "rule":
+                    self.toast("Rule selection is coming next", 2.5)
+                else:
+                    self.toggle_setting(value)
+            elif kind == "reset":
+                self.reset_settings()
+            elif kind == "close":
+                self.close_settings()
+            return True
+        return True
 
     def do_action(self, action):
         if action == "toggle":
@@ -952,9 +1317,15 @@ class App:
 
     def toast(self, text, seconds=2.4):
         self.toast_text = text
-        self.toast_until = time.perf_counter() + seconds
+        self.toast_start = time.perf_counter()
+        self.toast_until = self.toast_start + seconds
 
     def draw(self):
+        now = time.perf_counter()
+        dt = min(0.08, max(0.0, now - self._last_draw))
+        self._last_draw = now
+        self._frame_dt = dt
+        self.animate_ui(dt)
         self.layout()
         self.draw_background()
         self.draw_header()
@@ -962,8 +1333,24 @@ class App:
         self.draw_canvas()
         self.draw_bottom()
         self.draw_toast()
+        if self.settings_open:
+            self.draw_settings()
+        self.draw_theme_fade()
         pygame.display.flip()
         self.frame_count += 1
+
+    def draw_theme_fade(self):
+        if self._theme_fade is None:
+            return
+        elapsed = time.perf_counter() - self._theme_fade_at
+        if elapsed >= 0.32:
+            self._theme_fade = None
+            return
+        try:
+            self._theme_fade.set_alpha(int(255 * (1.0 - elapsed / 0.32)))
+            self.screen.blit(self._theme_fade, (0, 0))
+        except pygame.error:
+            self._theme_fade = None
 
     def draw_background(self):
         w, h = self.screen.get_size()
@@ -979,10 +1366,34 @@ class App:
             self._gradient_size = (w, h)
         self.screen.blit(self._gradient, (0, 0))
 
-    def panel(self, rect, fill=C.panel, border=C.border, radius=14):
-        pygame.draw.rect(self.screen, fill, rect, border_radius=radius)
-        pygame.draw.rect(self.screen, border, rect, width=1,
+        if not self.settings.get("animations"):
+            return
+        if self._blobs is None:
+            self.build_blobs()
+        t = time.perf_counter() - self.anim_t0
+        size = self._blobs_size
+        alpha = 210 if self.theme.get("dark", True) else 150
+        for index, blob in enumerate(self._blobs):
+            x = int(w * 0.5 + math.sin(t * 0.045 + index * 2.1) * w * 0.42
+                    - size / 2)
+            y = int(h * 0.5 + math.cos(t * 0.033 + index * 1.7) * h * 0.40
+                    - size / 2)
+            blob.set_alpha(alpha)
+            self.screen.blit(blob, (x, y))
+
+    def panel(self, rect, fill=C.panel, border=C.border, radius=14,
+              alpha=255):
+        if alpha >= 255:
+            pygame.draw.rect(self.screen, fill, rect, border_radius=radius)
+            pygame.draw.rect(self.screen, border, rect, width=1,
+                             border_radius=radius)
+            return
+        surf = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pygame.draw.rect(surf, (*fill, alpha), surf.get_rect(),
                          border_radius=radius)
+        pygame.draw.rect(surf, (*border, 255), surf.get_rect(), width=1,
+                         border_radius=radius)
+        self.screen.blit(surf, rect.topleft)
 
     def text(self, font, text, color, pos, anchor="topleft"):
         img = font.render(text, True, color)
@@ -992,7 +1403,7 @@ class App:
 
     def draw_header(self):
         rect = self.rects["header"]
-        self.panel(rect, C.panel, C.border)
+        self.panel(rect, C.panel, C.border, alpha=240)
         f = self.fonts
         dot = (rect.x + 22, rect.y + rect.h // 2)
         pygame.draw.circle(self.screen, C.accent, dot, 5)
@@ -1026,12 +1437,34 @@ class App:
 
     def draw_sidebar(self):
         rect = self.rects["sidebar"]
-        self.panel(rect, C.panel, C.border)
+        self.panel(rect, C.panel, C.border, alpha=238)
         f = self.fonts
         self.text(f["tiny"], "PATTERNS", C.faint,
                   (rect.x + 16, rect.y + 14))
         self.text(f["body_b"], "Classic collection", C.text,
                   (rect.x + 16, rect.y + 28))
+
+        gear = self.gear_rect
+        if gear is not None:
+            hover = gear.collidepoint(self.hover_pos)
+            if hover or self.settings_open:
+                pygame.draw.rect(self.screen, C.hover, gear,
+                                 border_radius=8)
+            col = C.accent if self.settings_open else (
+                C.text if hover else C.muted)
+            cx, cy = gear.center
+            angle = (time.perf_counter() - self.anim_t0) * 0.6 \
+                if (self.settings_open and self.settings.get("animations")) \
+                else 0.0
+            pygame.draw.circle(self.screen, col, (cx, cy), 6, 1)
+            pygame.draw.circle(self.screen, col, (cx, cy), 2)
+            for k in range(8):
+                a = angle + k * math.pi / 4.0
+                x1 = cx + math.cos(a) * 7
+                y1 = cy + math.sin(a) * 7
+                x2 = cx + math.cos(a) * 10
+                y2 = cy + math.sin(a) * 10
+                pygame.draw.line(self.screen, col, (x1, y1), (x2, y2), 2)
 
         list_top = rect.y + 54
         list_bottom = rect.bottom - 14
@@ -1095,7 +1528,7 @@ class App:
 
     def draw_canvas(self):
         rect = self.rects["canvas"]
-        self.panel(rect, C.canvas, C.border)
+        self.panel(rect, C.canvas, C.border, alpha=224)
         if not self.cur or rect.w < 4 or rect.h < 4:
             return
 
@@ -1115,26 +1548,43 @@ class App:
 
         # Exact-length view: pygame validates the buffer size, while the
         # cached allocation may be larger than this frame's rectangle.
-        surf = pygame.image.frombuffer(memoryview(buf)[:need], (w, h), "P")
-        surf.set_palette([C.canvas, C.cell])
+        src = pygame.image.frombuffer(memoryview(buf)[:need], (w, h), "P")
+        src.set_palette([C.canvas, C.cell])
         if zoom < 1.15:
-            surf = surf.convert()
+            surf = src.convert()
             scaled = pygame.transform.smoothscale(
                 surf, (max(1, round(w * zoom)), max(1, round(h * zoom))))
         else:
+            surf = src
             scaled = pygame.transform.scale(
                 surf, (max(1, round(w * zoom)), max(1, round(h * zoom))))
 
         off_x = (self.cam_x - x0) * zoom
         off_y = (self.cam_y - y0) * zoom
+        pos = (round(rect.x - off_x), round(rect.y - off_y))
         old_clip = self.screen.get_clip()
         self.screen.set_clip(rect.inflate(-2, -2))
-        self.screen.blit(scaled, (round(rect.x - off_x),
-                                  round(rect.y - off_y)))
+        self.screen.blit(scaled, pos)
 
-        if zoom >= 5.0:
+        if self.settings.get("cell_glow") and zoom >= 1.0:
+            self.draw_cell_glow(src, scaled, pos, rect)
+
+        if zoom >= 5.0 and self.settings.get("show_grid", True):
             self.draw_grid(rect, x0, y0, w, h)
         self.screen.set_clip(old_clip)
+
+    def draw_cell_glow(self, surf, scaled, pos, rect):
+        """Soft halo around living cells, composited additively."""
+        mask = surf.copy()
+        mask.set_palette([(0, 0, 0), (255, 255, 255)])
+        mask = mask.convert()
+        small = pygame.transform.smoothscale(
+            mask, (max(1, mask.get_width() // 6),
+                   max(1, mask.get_height() // 6)))
+        glow = pygame.transform.smoothscale(small, scaled.get_size())
+        tint = tuple(int(c * 0.5) for c in C.cell)
+        glow.fill(tint, special_flags=pygame.BLEND_RGB_MULT)
+        self.screen.blit(glow, pos, special_flags=pygame.BLEND_RGB_ADD)
 
     def draw_grid(self, rect, x0, y0, w, h):
         left = rect.x + 1
@@ -1157,7 +1607,7 @@ class App:
 
     def draw_bottom(self):
         rect = self.rects["bottom"]
-        self.panel(rect, C.panel, C.border)
+        self.panel(rect, C.panel, C.border, alpha=240)
         f = self.fonts
 
         sep_x = self.buttons[2].rect.right + 18
@@ -1191,19 +1641,25 @@ class App:
                   (zx + 40, zy - 3))
 
     def draw_button(self, btn):
-        hover = btn.rect.collidepoint(self.hover_pos)
+        amt = self._hover_amt.get(btn.action, 0.0)
         if btn.primary:
-            fill = C.accent if not hover else (108, 235, 158)
-            border = C.accent
+            pulse = 0.0
+            if self.running and not self.done and self.settings.get(
+                    "animations"):
+                pulse = 0.5 + 0.5 * math.sin(
+                    (time.perf_counter() - self.anim_t0) * 3.2)
+                ring = ui_themes.mix(C.panel, C.accent, 0.20 + 0.15 * pulse)
+                pygame.draw.rect(self.screen, ring,
+                                 btn.rect.inflate(8, 8), width=1,
+                                 border_radius=13)
+            fill = ui_themes.mix(C.accent, (255, 255, 255), 0.16 * amt)
+            border = ui_themes.mix(C.accent, (255, 255, 255), 0.25 * amt)
         elif btn.active:
-            fill = C.accent_dim
+            fill = ui_themes.mix(C.accent_dim, C.hover, 0.35 * amt)
             border = C.accent
-        elif hover:
-            fill = C.hover
-            border = C.border_hi
         else:
-            fill = C.panel2
-            border = C.border
+            fill = ui_themes.mix(C.panel2, C.hover, amt)
+            border = ui_themes.mix(C.border, C.border_hi, amt)
         pygame.draw.rect(self.screen, fill, btn.rect, border_radius=9)
         pygame.draw.rect(self.screen, border, btn.rect, width=1,
                          border_radius=9)
@@ -1250,18 +1706,295 @@ class App:
                 pygame.draw.line(self.screen, ink, (x, y),
                                  (x, y + 6 * ay), 2)
 
+    # -- settings dialog ------------------------------------------------
+
+    def draw_settings(self):
+        modal = self.settings_modal
+        content = self.settings_content
+        if modal is None or content is None:
+            return
+        w, h = self.screen.get_size()
+        dim = pygame.Surface((w, h), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 150))
+        self.screen.blit(dim, (0, 0))
+        shadow = pygame.Surface((modal.w + 24, modal.h + 24),
+                                pygame.SRCALPHA)
+        pygame.draw.rect(shadow, (0, 0, 0, 90), shadow.get_rect(),
+                         border_radius=24)
+        self.screen.blit(shadow, (modal.x - 12, modal.y - 12))
+        self.panel(modal, C.panel, C.border, radius=18)
+        f = self.fonts
+        self.text(f["title"], "Settings", C.text, (modal.x + 24, modal.y + 14))
+        self.text(f["small"], "Changes are saved automatically", C.muted,
+                  (modal.x + 25, modal.y + 44))
+
+        close = self.settings_close_rect
+        if close.collidepoint(self.hover_pos):
+            pygame.draw.rect(self.screen, C.hover, close, border_radius=8)
+        pygame.draw.line(self.screen, C.muted, (close.x + 9, close.y + 9),
+                         (close.right - 9, close.bottom - 9), 2)
+        pygame.draw.line(self.screen, C.muted, (close.right - 9, close.y + 9),
+                         (close.x + 9, close.bottom - 9), 2)
+
+        for rect, name in self.settings_tabs:
+            active = name == self.settings_tab
+            hover = rect.collidepoint(self.hover_pos)
+            if active:
+                pygame.draw.rect(self.screen, C.panel2, rect,
+                                 border_radius=9)
+                pygame.draw.rect(self.screen, C.accent, rect, width=1,
+                                 border_radius=9)
+            elif hover:
+                pygame.draw.rect(self.screen, C.hover, rect,
+                                 border_radius=9)
+            self.text(f["body_b"] if active else f["body"], name,
+                      C.accent if active else C.muted, rect.center, "center")
+
+        old_clip = self.screen.get_clip()
+        self.screen.set_clip(content)
+        if self.settings_tab == "Appearance":
+            self.draw_settings_appearance()
+        elif self.settings_tab == "Simulation":
+            self.draw_settings_simulation()
+        elif self.settings_tab == "Editing":
+            self.draw_settings_editing()
+        else:
+            self.draw_settings_about()
+        self.screen.set_clip(old_clip)
+
+        if self.settings_scroll_max > 0:
+            track = pygame.Rect(content.right + 7, content.y, 3, content.h)
+            pygame.draw.rect(self.screen, C.panel2, track, border_radius=2)
+            frac = content.h / (content.h + self.settings_scroll_max)
+            hh = max(24, int(track.h * frac))
+            pos = self.settings_scroll / self.settings_scroll_max
+            handle = pygame.Rect(track.x,
+                                 track.y + int(pos * (track.h - hh)),
+                                 3, hh)
+            pygame.draw.rect(self.screen, C.border_hi, handle,
+                             border_radius=2)
+
+        pygame.draw.line(self.screen, C.border, (modal.x + 22,
+                                                 modal.bottom - 46),
+                         (modal.right - 22, modal.bottom - 46))
+        self.draw_modal_button(self.settings_reset_rect, "RESET DEFAULTS",
+                               False)
+        self.draw_modal_button(self.settings_done_rect, "DONE", True)
+
+    def draw_modal_button(self, rect, label, primary):
+        hover = rect.collidepoint(self.hover_pos)
+        if primary:
+            fill = ui_themes.mix(C.accent, (255, 255, 255), 0.16 if hover
+                                 else 0.0)
+            border = C.accent
+            ink = C.accent_ink
+        else:
+            fill = C.hover if hover else C.panel2
+            border = C.border_hi if hover else C.border
+            ink = C.text
+        pygame.draw.rect(self.screen, fill, rect, border_radius=8)
+        pygame.draw.rect(self.screen, border, rect, width=1,
+                         border_radius=8)
+        self.text(self.fonts["small"], label, ink, rect.center, "center")
+
+    def draw_switch(self, x, y, on):
+        track = pygame.Rect(x, y, 38, 20)
+        fill = C.accent if on else C.panel2
+        pygame.draw.rect(self.screen, fill, track, border_radius=10)
+        pygame.draw.rect(self.screen, C.accent if on else C.border, track,
+                         width=1, border_radius=10)
+        cx = track.right - 10 if on else track.x + 10
+        knob = C.accent_ink if on else C.muted
+        pygame.draw.circle(self.screen, knob, (cx, track.centery), 7)
+        pygame.draw.circle(self.screen, C.accent_ink if on else C.panel,
+                           (cx, track.centery), 3)
+
+    def draw_settings_appearance(self):
+        content = self.settings_content
+        f = self.fonts
+        for hit in self.settings_hits:
+            if hit["kind"] != "theme":
+                continue
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            theme = ui_themes.get(hit["value"])
+            active = hit["value"] == self.theme_name
+            hover = rect.collidepoint(self.hover_pos)
+            if active:
+                fill = ui_themes.mix(C.panel2, C.accent_dim, 0.7)
+            elif hover:
+                fill = C.hover
+            else:
+                fill = C.panel2
+            pygame.draw.rect(self.screen, fill, rect, border_radius=9)
+            pygame.draw.rect(self.screen, C.accent if active else C.border,
+                             rect, width=2 if active else 1,
+                             border_radius=9)
+            sw = ui_themes.swatch(theme, (rect.w - 12, 30))
+            self.screen.blit(sw, (rect.x + 6, rect.y + 5))
+            label = theme["label"]
+            img = f["small"].render(label, True,
+                                    C.accent if active else C.text)
+            clip = pygame.Rect(rect.x + 6, rect.y + 38,
+                               rect.w - 12, 14)
+            old = self.screen.get_clip()
+            self.screen.set_clip(clip)
+            self.screen.blit(img, (clip.x, clip.y))
+            self.screen.set_clip(old)
+
+        labels = {"animations": ("Animated background",
+                                 "Slow moving glows and UI easing"),
+                  "show_grid": ("Grid lines",
+                                "Show cell and chunk boundaries"),
+                  "cell_glow": ("Cell glow",
+                                "Soft halo around living cells")}
+        for hit in self.settings_hits:
+            if hit["kind"] != "toggle":
+                continue
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            key = hit["value"]
+            title, subtitle = labels[key]
+            if rect.collidepoint(self.hover_pos):
+                pygame.draw.rect(self.screen, C.panel2, rect,
+                                 border_radius=8)
+            self.text(f["body"], title, C.text,
+                      (rect.x + 6, rect.y + 6))
+            self.text(f["small"], subtitle, C.faint,
+                      (rect.x + 6, rect.y + 20))
+            self.draw_switch(rect.right - 46, rect.y + 6,
+                             bool(self.settings.get(key)))
+
+    def draw_settings_simulation(self):
+        content = self.settings_content
+        f = self.fonts
+        labels = {
+            "rule": ("Simulation rule", "Life B3/S23 by default"),
+            "cycle_detect": ("Detect cycles and auto-pause",
+                             "Hash the grid to find oscillator periods"),
+            "timeline": ("Timeline snapshots",
+                         "Rewind with the snapshot bar"),
+            "auto_pause_extinct": ("Pause when population extinct",
+                                   "Stop the run when nothing is left"),
+            "apply_rle_rule": ("Apply rule stored in RLE files",
+                               "Use the rule embedded in imported patterns"),
+        }
+        for hit in self.settings_hits:
+            if hit["kind"] != "sim_row":
+                continue
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            key = hit["value"]
+            title, subtitle = labels[key]
+            if rect.collidepoint(self.hover_pos):
+                pygame.draw.rect(self.screen, C.panel2, rect,
+                                 border_radius=8)
+            self.text(f["body"], title, C.text, (rect.x + 6, rect.y + 4))
+            self.text(f["small"], subtitle, C.faint,
+                      (rect.x + 6, rect.y + 20))
+            if key == "rule":
+                label = getattr(self, "rule_label", "Life (B3/S23)")
+                img = f["small"].render(label, True, C.accent)
+                self.screen.blit(img, (rect.right - 12 - img.get_width(),
+                                       rect.y + 12))
+                continue
+            self.draw_switch(rect.right - 46, rect.y + 8,
+                             bool(self.settings.get(key)))
+
+    def draw_settings_editing(self):
+        content = self.settings_content
+        f = self.fonts
+        self.text(f["tiny"], "BRUSH SIZE", C.faint,
+                  (content.x, content.y + 10))
+        for hit in self.settings_hits:
+            if hit["kind"] != "brush":
+                continue
+            rect = hit["rect"]
+            active = int(hit["value"]) == int(self.settings.get("brush", 1))
+            hover = rect.collidepoint(self.hover_pos)
+            if active:
+                fill = C.accent_dim
+                border = C.accent
+            else:
+                fill = C.hover if hover else C.panel2
+                border = C.border
+            pygame.draw.rect(self.screen, fill, rect, border_radius=8)
+            pygame.draw.rect(self.screen, border, rect, width=1,
+                             border_radius=8)
+            self.text(f["body_b"], "%d" % int(hit["value"]),
+                      C.accent if active else C.text, rect.center, "center")
+        y = content.y + 88
+        lines = [
+            "Left click paints living cells, right click erases.",
+            "Drag to paint; the simulation pauses on the first edit.",
+            "Ctrl+Z undoes a stroke, Ctrl+Y redoes it.",
+            "B cycles the brush size.  Changes apply immediately.",
+            "Use Reset (R) to reload the original catalogue pattern.",
+        ]
+        for line in lines:
+            self.text(f["small"], line, C.muted, (content.x, y))
+            y += 22
+
+    def draw_settings_about(self):
+        content = self.settings_content
+        f = self.fonts
+        lines = [
+            ("GAME OF LIFE", C.text, f["title"], 6),
+            ("Sparse 16x16 chunks - infinite grid - B3/S23 engine", C.muted,
+             f["body"], 44),
+            ("", C.muted, f["body"], 0),
+            ("F1 or the gear button    open these settings", C.text,
+             f["small"], 0),
+            ("Space                    pause / resume", C.text,
+             f["small"], 0),
+            ("S                        single step", C.text, f["small"], 0),
+            ("R                        reset pattern", C.text, f["small"], 0),
+            ("M                        MAX throughput", C.text,
+             f["small"], 0),
+            ("+ / -                    change speed", C.text,
+             f["small"], 0),
+            ("Wheel / drag             zoom and pan", C.text,
+             f["small"], 0),
+            ("F                        fit the pattern", C.text,
+             f["small"], 0),
+            ("Esc                      close settings / quit", C.text,
+             f["small"], 0),
+            ("", C.muted, f["small"], 0),
+            ("%d colour themes - animations - editable grid" %
+             len(ui_themes.THEMES), C.accent, f["small"], 0),
+        ]
+        y = content.y + 6
+        for text, color, font, gap in lines:
+            if gap:
+                y += gap
+            if text:
+                self.text(font, text, color, (content.x, y))
+                y += font.get_height() + 5
+
     def draw_toast(self):
-        if not self.toast_text or time.perf_counter() > self.toast_until:
+        now = time.perf_counter()
+        if not self.toast_text or now > self.toast_until:
+            return
+        age = now - self.toast_start
+        remain = self.toast_until - now
+        alpha = int(255 * min(1.0, age / 0.16, remain / 0.35))
+        if alpha <= 0:
             return
         f = self.fonts["body_b"]
         img = f.render(self.toast_text, True, C.text)
+        img.set_alpha(alpha)
         rect = img.get_rect()
         box = pygame.Rect(0, 0, rect.w + 30, 38)
         canvas = self.rects["canvas"]
         box.center = (canvas.centerx, canvas.bottom - 28)
-        pygame.draw.rect(self.screen, (13, 18, 28), box, border_radius=19)
-        pygame.draw.rect(self.screen, C.border_hi, box, width=1,
-                         border_radius=19)
+        panel = pygame.Surface(box.size, pygame.SRCALPHA)
+        panel.fill((*C.panel2, min(230, alpha)))
+        pygame.draw.rect(panel, (*C.border_hi, min(220, alpha)),
+                         panel.get_rect(), width=1, border_radius=19)
+        self.screen.blit(panel, box.topleft)
         self.screen.blit(img, (box.centerx - rect.w // 2,
                                box.centery - rect.h // 2))
 
@@ -1286,6 +2019,7 @@ class App:
                 pygame.image.save(self.screen, shots)
                 print("screenshot saved to %s" % shots)
         finally:
+            self.save_settings()
             if self.rule_mod:
                 self.lib.rule_module_close(self.rule_mod)
             if self.cur:
@@ -1333,14 +2067,27 @@ def main():
                     help="initial simulation speed in generations/second")
     ap.add_argument("--max", dest="max_speed", action="store_true",
                     help="start in MAX mode (as fast as the engine allows)")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=840)
+    ap.add_argument("--theme", choices=[t["name"] for t in ui_themes.THEMES],
+                    help="colour theme for this session")
+    ap.add_argument("--settings", dest="settings_file",
+                    help="settings file (default: life_settings.json)")
+    ap.add_argument("--no-settings", dest="settings", action="store_false",
+                    help="do not load or save settings")
+    ap.add_argument("--width", type=int, default=None)
+    ap.add_argument("--height", type=int, default=None)
     ap.add_argument("--screenshot", help="save one frame to this PNG and exit")
     ap.add_argument("--frames", type=int, default=0,
                     help="quit after N frames (testing helper)")
     ap.add_argument("--list-patterns", action="store_true",
                     help="print the pattern catalogue and exit")
+    ap.add_argument("--list-themes", action="store_true",
+                    help="print the colour themes and exit")
     args = ap.parse_args()
+
+    if args.list_themes:
+        for theme in ui_themes.THEMES:
+            print("%-20s %s" % (theme["name"], theme["label"]))
+        return
 
     lib, root = load_engine()
 
