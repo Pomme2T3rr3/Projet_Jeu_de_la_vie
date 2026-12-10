@@ -45,4 +45,12 @@ int chunk_store_active_chunks(const chunk_store *s);
 void chunk_store_for_each(const chunk_store *s,
                           void (*cb)(int x, int y, void *ctx), void *ctx);
 
+/* Dump a rectangular region into a caller-provided byte buffer:
+ * out[(y - y0) * w + (x - x0)] is 1 for an alive cell, 0 otherwise,
+ * for every cell of the rectangle [x0, x0+w) x [y0, y0+h).
+ * `out` must hold w*h bytes; it is fully overwritten (cells outside the
+ * populated area read as dead). Intended for fast GUI rendering. */
+void chunk_store_dump_rect(const chunk_store *s, int x0, int y0, int w, int h,
+                           unsigned char *out);
+
 #endif /* CHUNKS_H */

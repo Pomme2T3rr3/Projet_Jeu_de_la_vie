@@ -336,6 +336,56 @@ static void test_step_random_soup_vs_dense(void)
     printf("test_step_random_soup_vs_dense: OK\n");
 }
 
+static void test_dump_rect(void)
+{
+    /* Compare the rectangle dump against individual get calls, including
+     * negative coordinates and clipped chunk edges. */
+    chunk_store *s = chunk_store_new();
+    assert(s != NULL);
+
+    /* Deterministic soup spanning several chunks around the origin. */
+    uint64_t seed = 42424242ULL;
+    for (int y = -40; y < 40; y++) {
+        for (int x = -40; x < 40; x++) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            if ((seed >> 40) & 1) {
+                chunk_store_set(s, x, y, 1);
+            }
+        }
+    }
+
+    const int w = 37, h = 29; /* deliberately not multiples of 16 */
+    unsigned char *buf = malloc((size_t)w * h);
+    assert(buf != NULL);
+
+    const int origins[][2] = {
+        { -45, -33 }, { 0, 0 }, { -8, 7 }, { 30, -50 }
+    };
+    for (size_t o = 0; o < sizeof(origins) / sizeof(origins[0]); o++) {
+        int x0 = origins[o][0], y0 = origins[o][1];
+        chunk_store_dump_rect(s, x0, y0, w, h, buf);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                assert(buf[y * w + x] == chunk_store_get(s, x0 + x, y0 + y));
+            }
+        }
+    }
+
+    /* A rectangle far outside the populated area is all dead. */
+    chunk_store_dump_rect(s, 10000, -10000, w, h, buf);
+    for (int i = 0; i < w * h; i++) {
+        assert(buf[i] == 0);
+    }
+
+    /* Degenerate sizes are no-ops (must not crash). */
+    chunk_store_dump_rect(s, 0, 0, 0, 10, buf);
+    chunk_store_dump_rect(s, 0, 0, 10, -2, buf);
+
+    free(buf);
+    chunk_store_free(s);
+    printf("test_dump_rect: OK\n");
+}
+
 int main(void)
 {
     test_set_get_basic();
@@ -346,6 +396,7 @@ int main(void)
     test_step_blinker_period2();
     test_step_glider_negative_coords();
     test_step_random_soup_vs_dense();
+    test_dump_rect();
     printf("All chunk store tests passed.\n");
     return 0;
 }

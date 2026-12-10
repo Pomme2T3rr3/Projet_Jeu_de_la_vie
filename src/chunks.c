@@ -451,6 +451,44 @@ int chunk_store_active_chunks(const chunk_store *s)
     return n;
 }
 
+void chunk_store_dump_rect(const chunk_store *s, int x0, int y0, int w, int h,
+                           unsigned char *out)
+{
+    if (out == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    memset(out, 0, (size_t)w * (size_t)h);
+    if (s == NULL) {
+        return;
+    }
+    for (chunk *c = s->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        /* Position of this chunk relative to the rectangle. */
+        int ox = cx * CHUNK_CELLS - x0;
+        int oy = cy * CHUNK_CELLS - y0;
+        if (ox + CHUNK_CELLS <= 0 || oy + CHUNK_CELLS <= 0 ||
+            ox >= w || oy >= h) {
+            continue; /* chunk entirely outside the rectangle */
+        }
+        /* Clip the chunk to the rectangle. */
+        int sx = ox < 0 ? -ox : 0;
+        int sy = oy < 0 ? -oy : 0;
+        int ex = (ox + CHUNK_CELLS > w) ? (w - ox) : CHUNK_CELLS;
+        int ey = (oy + CHUNK_CELLS > h) ? (h - oy) : CHUNK_CELLS;
+        for (int by = sy; by < ey; by++) {
+            unsigned char *dst = out + (size_t)(oy + by) * (size_t)w
+                                     + (ox + sx);
+            for (int bx = sx; bx < ex; bx++) {
+                int idx = by * CHUNK_CELLS + bx;
+                if ((c->words[idx >> 6] >> (idx & 63)) & 1) {
+                    dst[bx - sx] = 1;
+                }
+            }
+        }
+    }
+}
+
 void chunk_store_for_each(const chunk_store *s,
                           void (*cb)(int x, int y, void *ctx), void *ctx)
 {

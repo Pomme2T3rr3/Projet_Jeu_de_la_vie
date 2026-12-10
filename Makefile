@@ -17,6 +17,9 @@ LIB_OBJS  := $(patsubst $(SRC_DIR)/%.c,$(BIN_DIR)/%.o,$(LIB_SRCS))
 
 TARGET    := $(BIN_DIR)/life.exe
 
+# Shared library exposing the C engine to the Python GUI (ctypes)
+LIB_DLL   := $(BIN_DIR)/liblife.dll
+
 # Test executables: one per test source (file test_foo.c -> bin/test_foo.exe).
 # rule_highlife.c is a shared library, not a test executable: exclude it.
 TEST_SRCS := $(filter-out $(TEST_DIR)/rule_highlife.c,$(wildcard $(TEST_DIR)/*.c))
@@ -27,11 +30,16 @@ RULE_DLL := $(BIN_DIR)/rule_highlife.dll
 
 .PHONY: all test clean
 
-all: $(TARGET)
+all: $(TARGET) $(LIB_DLL)
 
 # Link step: assemble the executable from object files
 $(TARGET): $(LIB_OBJS) $(BIN_DIR)/main.o | $(BIN_DIR)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+# Shared library for the Python GUI (ctypes). MinGW's linker exports all
+# global symbols by default when no .def file is given.
+$(LIB_DLL): $(LIB_OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) -shared $^ -o $@ -Wl,--export-all-symbols
 
 # Separate compilation: one object per source module
 $(BIN_DIR)/%.o: $(SRC_DIR)/%.c | $(BIN_DIR)
@@ -46,7 +54,7 @@ $(RULE_DLL): $(TEST_DIR)/rule_highlife.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -shared $< -o $@
 
 # Run every test executable (expanded by make into one cmd line)
-test: $(TEST_BINS) $(RULE_DLL) $(TARGET)
+test: $(TEST_BINS) $(RULE_DLL) $(TARGET) $(LIB_DLL)
 	$(foreach e,$(TEST_BINS),@echo RUN $(subst /,\,$(e)) && $(subst /,\,$(e)) || exit 1 & )@echo All tests passed.
 
 $(BIN_DIR):
