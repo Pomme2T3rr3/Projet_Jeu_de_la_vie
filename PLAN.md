@@ -1,11 +1,10 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `de801da` ("Add batch stepping API for high-speed GUI").
-> L'état git doit être propre (aucune modification non commitée) si la session
-> précédente s'est terminée correctement. Les étapes 1–11 sont **DONE** ;
-> l'étape 12 (refonte moderne de la GUI + catalogue de motifs) est en cours
-> et doit être committée dès que ses tests passent.
+> Dernier commit : `35fe725` ("Modernize the pygame interface with pattern
+> catalogue"). L'état git doit être propre (aucune modification non commitée)
+> si la session précédente s'est terminée correctement. **Les étapes 1–12 sont
+> DONE** ; voir « État final du projet » pour d'éventuelles extensions.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -47,7 +46,7 @@ du PDF est explicitement levée, pygame a été choisi.
 | 9 | Perfs / SWAR (chemin rapide B3/S23) | DONE `487a5d3` |
 | 10 | Packaging (README + validation finale) | DONE `9a9bfc5` |
 | 11 | API de step par lots (`chunk_store_step_n`) | DONE `de801da` |
-| 12 | GUI moderne + catalogue de motifs | EN COURS |
+| 12 | GUI moderne + catalogue de motifs | DONE `35fe725` |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -263,9 +262,9 @@ accélère avec le temps.
   Retourne le nombre de générations effectuées (0 si `count <= 0` ou entrée
   invalide). Testé dans `test_chunks.c` (`test_step_n_batch`).
 
-## ÉTAPE 12 — EN COURS (GUI moderne + catalogue)
+## ÉTAPE 12 — DONE (`35fe725`)
 
-Travail réalisé (à committer ensemble) :
+Travail réalisé :
 
 - Catalogue `patterns/catalog.txt` + 21 motifs `.sparse` validés par rapport
   à leurs propriétés connues (still lifes constants, oscillateurs aux bonnes
@@ -288,15 +287,11 @@ Travail réalisé (à committer ensemble) :
   soupe aléatoire), chemins de rendu à plusieurs zooms, benchmarks de
   réactivité, sauvegarde `end`+`save`, règle HighLife. `make test` vert.
 
-Reste à faire : commit unique (ex. `Modernize the pygame interface with
-pattern catalogue`), puis plus rien d'obligatoire.
-
 ## État final du projet
 
-Toutes les étapes prévues (1 à 12) sont terminées une fois l'étape 12
-committée. Le projet compile sans warning, tous les tests passent, la cible
-de performance est atteinte sur les motifs creux (~5×10^5 gén./s glider) et
-l'interface pygame moderne fonctionne.
+Toutes les étapes prévues (1 à 12) sont terminées. Le projet compile sans
+warning, tous les tests passent, la cible de performance est atteinte sur les
+motifs creux (~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne.
 
 Extensions possibles (non requises, à faire seulement si demandé) :
 - édition de cellules à la souris dans la GUI (clic = toggle) ;
@@ -411,5 +406,6 @@ puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
 | 974b82c | checkpoint PLAN.md (étape 10) |
 | 9a9bfc5 | 10 — README + validation finale (packaging) |
 | de801da | 11 — API de step par lots (`chunk_store_step_n`) |
+| 35fe725 | 12 — GUI moderne + catalogue de motifs |
 
 Tous les tests verts, zéro warning à chaque étape.
