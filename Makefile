@@ -28,7 +28,7 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BIN_DIR)/%.exe,$(TEST_SRCS))
 # Test rule library loaded dynamically by test_rule.exe (HighLife B36/S23)
 RULE_DLL := $(BIN_DIR)/rule_highlife.dll
 
-.PHONY: all test clean
+.PHONY: all test clean bench
 
 all: $(TARGET) $(LIB_DLL)
 
@@ -52,6 +52,12 @@ $(BIN_DIR)/%.exe: $(TEST_DIR)/%.c $(LIB_OBJS) | $(BIN_DIR)
 # Test rule library: compiled as a shared object/dynamic library
 $(RULE_DLL): $(TEST_DIR)/rule_highlife.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -shared $< -o $@
+
+# Benchmark harness (built on demand: mingw32-make bench)
+$(BIN_DIR)/bench.exe: bench/bench.c $(LIB_OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) -o $@ $(LDFLAGS)
+
+bench: $(BIN_DIR)/bench.exe
 
 # Run every test executable (expanded by make into one cmd line)
 test: $(TEST_BINS) $(RULE_DLL) $(TARGET) $(LIB_DLL)

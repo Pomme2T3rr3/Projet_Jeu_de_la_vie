@@ -40,6 +40,14 @@ struct chunk_store {
     chunk *free_list;/* pool of recycled chunk structs */
     chunk *active;   /* head of the non-empty chunk doubly linked list */
     long population; /* incremental total of alive cells */
+
+    /* Scratch key set reused across steps by the fast B3/S23 path.
+     * It belongs to the destination store and is never cleared by
+     * store_reset (only the `used` flags are reset per step). */
+    int64_t *scratch_keys;
+    uint8_t *scratch_used;
+    size_t scratch_cap; /* number of slots, power of two (0 = not allocated) */
+    size_t scratch_n;   /* number of keys currently stored */
 };
 
 /* Sentinel pointer marking a deleted slot (tombstone). Never dereferenced. */
@@ -200,101 +208,69 @@ static void active_push(chunk_store *s, chunk *c)
 }
 
 /* ------------------------------------------------------------------ */
-/* Temporary neighbour-count map, used only while stepping.             */
-/* Maps chunk keys to a 16x16 array of neighbour counts (0..8).        */
-/* Chained open addressing: one hash chain per bucket.                  */
+/* Scratch key set, reused across steps, owned by the destination store. */
+/* Open addressing with a parallel "used" byte array: a packed chunk    */
+/* key may be any int64 (including 0), so the key itself cannot mark an */
+/* empty slot.                                                          */
 /* ------------------------------------------------------------------ */
 
-typedef struct count_entry {
-    int64_t key;                            /* packed chunk coords */
-    uint8_t counts[CHUNK_CELLS * CHUNK_CELLS]; /* neighbour counts */
-    struct count_entry *hnext;                 /* hash chain link */
-} count_entry;
-
-typedef struct {
-    count_entry **buckets; /* array of chain heads, power-of-two size */
-    size_t nbuckets;
-    size_t n;              /* number of entries */
-} count_map;
-
-#define COUNT_BUCKETS 1024
-
-static void count_map_init(count_map *m)
+/* Grow the scratch set to twice its size (1024 slots on first use).
+ * Returns 0 on success, -1 on allocation failure. */
+static int scratch_grow(chunk_store *s)
 {
-    m->buckets = calloc(COUNT_BUCKETS, sizeof(count_entry *));
-    m->nbuckets = m->buckets != NULL ? COUNT_BUCKETS : 0;
-    m->n = 0;
-}
-
-static void count_map_free(count_map *m)
-{
-    if (m->buckets == NULL) {
-        return;
-    }
-    for (size_t b = 0; b < m->nbuckets; b++) {
-        count_entry *e = m->buckets[b];
-        while (e != NULL) {
-            count_entry *next = e->hnext;
-            free(e);
-            e = next;
-        }
-    }
-    free(m->buckets);
-    m->buckets = NULL;
-}
-
-/* Rehash into a table twice as large. Returns 0 on success. */
-static int count_map_grow(count_map *m)
-{
-    size_t new_nb = m->nbuckets * 2;
-    count_entry **new_buckets = calloc(new_nb, sizeof(count_entry *));
-    if (new_buckets == NULL) {
+    size_t new_cap = s->scratch_cap ? s->scratch_cap * 2 : 1024;
+    int64_t *keys = malloc(new_cap * sizeof(int64_t));
+    uint8_t *used = calloc(new_cap, 1);
+    if (keys == NULL || used == NULL) {
+        free(keys);
+        free(used);
         return -1;
     }
-    size_t new_shift = capacity_shift(new_nb);
-    for (size_t b = 0; b < m->nbuckets; b++) {
-        count_entry *e = m->buckets[b];
-        while (e != NULL) {
-            count_entry *next = e->hnext;
-            size_t j = hash_key(e->key, new_shift);
-            e->hnext = new_buckets[j];
-            new_buckets[j] = e;
-            e = next;
+    size_t new_shift = capacity_shift(new_cap);
+    size_t mask = new_cap - 1;
+    if (s->scratch_cap > 0) {
+        for (size_t i = 0; i < s->scratch_cap; i++) {
+            if (!s->scratch_used[i]) {
+                continue;
+            }
+            int64_t key = s->scratch_keys[i];
+            size_t j = hash_key(key, new_shift);
+            while (used[j]) {
+                j = (j + 1) & mask;
+            }
+            keys[j] = key;
+            used[j] = 1;
         }
     }
-    free(m->buckets);
-    m->buckets = new_buckets;
-    m->nbuckets = new_nb;
+    free(s->scratch_keys);
+    free(s->scratch_used);
+    s->scratch_keys = keys;
+    s->scratch_used = used;
+    s->scratch_cap = new_cap;
     return 0;
 }
 
-/* Increment the neighbour count of the cell at (x, y), creating the
- * chunk entry on first touch. On allocation failure the count is simply
- * skipped (best effort, same policy as chunk_store_set). */
-static void count_add(count_map *m, int x, int y)
+/* Add a key to the scratch set. Returns 1 if it was new, 0 if already
+ * present (or on allocation failure, which only skips a candidate). */
+static int scratch_add(chunk_store *s, int64_t key)
 {
-    int64_t key = pack_key(floor_div16(x), floor_div16(y));
-    size_t i = hash_key(key, capacity_shift(m->nbuckets));
-    count_entry *e = m->buckets[i];
-    while (e != NULL && e->key != key) {
-        e = e->hnext;
-    }
-    if (e == NULL) {
-        if ((m->n + 1) * 2 >= m->nbuckets && count_map_grow(m) != 0) {
-            return;
+    if (s->scratch_cap == 0 || (s->scratch_n + 1) * 2 >= s->scratch_cap) {
+        if (scratch_grow(s) != 0) {
+            return 0;
         }
-        i = hash_key(key, capacity_shift(m->nbuckets));
-        e = malloc(sizeof(count_entry));
-        if (e == NULL) {
-            return;
-        }
-        e->key = key;
-        memset(e->counts, 0, sizeof(e->counts));
-        e->hnext = m->buckets[i];
-        m->buckets[i] = e;
-        m->n++;
     }
-    e->counts[mod16(y) * CHUNK_CELLS + mod16(x)]++;
+    size_t mask = s->scratch_cap - 1;
+    size_t i = hash_key(key, capacity_shift(s->scratch_cap));
+    while (s->scratch_used[i]) {
+        if (s->scratch_keys[i] == key) {
+            return 0;
+        }
+        i = (i + 1) & mask;
+    }
+    s->scratch_keys[i] = key;
+    s->scratch_used[i] = 1;
+    s->scratch_n++;
+    return 1;
 }
 
 chunk_store *chunk_store_new(void)
@@ -332,6 +308,8 @@ void chunk_store_free(chunk_store *s)
         free(c);
         c = next;
     }
+    free(s->scratch_keys);
+    free(s->scratch_used);
     free(s->table);
     free(s);
 }
@@ -537,6 +515,149 @@ static inline uint64_t chunk_row16(const chunk *c, int r)
     return (c->words[r >> 2] >> ((r & 3) * 16)) & 0xFFFFu;
 }
 
+/* Population count of a 16-bit row. Implemented with SWAR rather than
+ * __builtin_popcount so the shared library has no dependency on the
+ * MinGW runtime DLL (Python cannot always locate it). */
+static inline int popcount16(uint32_t v)
+{
+    v = v - ((v >> 1) & 0x5555u);
+    v = (v & 0x3333u) + ((v >> 2) & 0x3333u);
+    v = (v + (v >> 4)) & 0x0F0Fu;
+    return (int)(((v * 0x0101u) >> 8) & 0xFFu);
+}
+
+/* Add one bit-vector of neighbour flags to a 4-plane bit-sliced counter.
+ * Bit p of each plane holds one binary digit of the count of cell x for
+ * the extended-row layout used below (counts 0..8 fit in 4 bits). */
+static inline void count_add_bits(uint32_t *c0, uint32_t *c1, uint32_t *c2,
+                                  uint32_t *c3, uint32_t bits)
+{
+    uint32_t t0 = *c0 & bits;
+    *c0 ^= bits;
+    uint32_t t1 = *c1 & t0;
+    *c1 ^= t0;
+    uint32_t t2 = *c2 & t1;
+    *c2 ^= t1;
+    *c3 ^= t2;
+}
+
+/*
+ * Fast B3/S23 path: compute the next state of one candidate chunk with
+ * bit-parallel (SWAR) arithmetic.
+ *
+ * The 3x3 source neighbourhood of the target chunk is assembled as 18
+ * "extended rows" of 18 bits: bit k+1 holds column k of the middle
+ * chunk, bit 0 comes from the left neighbour (column 15 of its row) and
+ * bit 17 from the right neighbour (column 0). For each target row, the
+ * eight neighbour bit-vectors (three above, two middle, three below)
+ * are summed with a bit-sliced counter, then B3/S23 is applied bitwise:
+ *  - birth   : count == 3
+ *  - survival: count == 2 and the centre cell is alive
+ */
+static void step_life_target(chunk_store *cur, chunk_store *next, int tx, int ty)
+{
+    chunk *self = table_find(cur, pack_key(tx, ty));
+    chunk *l = table_find(cur, pack_key(tx - 1, ty));
+    chunk *r = table_find(cur, pack_key(tx + 1, ty));
+    chunk *t = table_find(cur, pack_key(tx, ty - 1));
+    chunk *b = table_find(cur, pack_key(tx, ty + 1));
+    chunk *tl = table_find(cur, pack_key(tx - 1, ty - 1));
+    chunk *tr = table_find(cur, pack_key(tx + 1, ty - 1));
+    chunk *bl = table_find(cur, pack_key(tx - 1, ty + 1));
+    chunk *br = table_find(cur, pack_key(tx + 1, ty + 1));
+
+    uint32_t rows[18];
+    for (int sy = 0; sy < 18; sy++) {
+        const chunk *midc;
+        const chunk *lc;
+        const chunk *rc;
+        int r16;
+        if (sy == 0) {              /* source row -1 */
+            midc = t;  r16 = 15; lc = tl; rc = tr;
+        } else if (sy == 17) {      /* source row 16 */
+            midc = b;  r16 = 0;  lc = bl; rc = br;
+        } else {                    /* source rows 0..15 */
+            midc = self; r16 = sy - 1; lc = l; rc = r;
+        }
+        uint32_t mid = midc ? (uint32_t)chunk_row16(midc, r16) : 0;
+        uint32_t lb = lc ? ((uint32_t)(chunk_row16(lc, r16) >> 15) & 1u) : 0;
+        uint32_t rb = rc ? ((uint32_t)(chunk_row16(rc, r16) & 1u)) : 0;
+        rows[sy] = lb | (mid << 1) | (rb << 17);
+    }
+
+    uint64_t new_words[CHUNK_WORDS] = {0};
+    int new_pop = 0;
+    for (int y = 0; y < CHUNK_CELLS; y++) {
+        uint32_t above = rows[y];
+        uint32_t mid = rows[y + 1];
+        uint32_t below = rows[y + 2];
+        if ((above | mid | below) == 0) {
+            continue; /* all-dead window: the whole output row is dead */
+        }
+        uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+        count_add_bits(&c0, &c1, &c2, &c3, above << 1);
+        count_add_bits(&c0, &c1, &c2, &c3, above);
+        count_add_bits(&c0, &c1, &c2, &c3, above >> 1);
+        count_add_bits(&c0, &c1, &c2, &c3, mid << 1);
+        count_add_bits(&c0, &c1, &c2, &c3, mid >> 1);
+        count_add_bits(&c0, &c1, &c2, &c3, below << 1);
+        count_add_bits(&c0, &c1, &c2, &c3, below);
+        count_add_bits(&c0, &c1, &c2, &c3, below >> 1);
+        uint32_t birth = c0 & c1 & ~c2 & ~c3;          /* count == 3 */
+        uint32_t survive = ~c0 & c1 & ~c2 & ~c3 & mid; /* count == 2 */
+        uint32_t nrow = ((birth | survive) >> 1) & 0xFFFFu;
+        if (nrow != 0) {
+            new_words[y >> 2] |= (uint64_t)nrow << ((y & 3) * 16);
+            new_pop += popcount16(nrow);
+        }
+    }
+    if (new_pop == 0) {
+        return;
+    }
+    chunk *dst = store_chunk_for(next, tx, ty);
+    if (dst == NULL) {
+        return; /* out of memory: cells stay dead */
+    }
+    memcpy(dst->words, new_words, sizeof(new_words));
+    dst->popcount = new_pop;
+    next->population += new_pop;
+    active_push(next, dst);
+}
+
+/*
+ * Fast B3/S23 path driver: every chunk of the 3x3 coordinate dilation of
+ * the active chunks is a candidate output chunk. Candidates are collected
+ * once in the destination store's scratch key set, then evaluated with
+ * the SWAR routine above.
+ */
+static void step_life(chunk_store *cur, chunk_store *next)
+{
+    if (next->scratch_cap == 0 && scratch_grow(next) != 0) {
+        return; /* out of memory: `next` left untouched */
+    }
+    memset(next->scratch_used, 0, next->scratch_cap);
+    next->scratch_n = 0;
+
+    for (chunk *c = cur->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                scratch_add(next, pack_key(cx + dx, cy + dy));
+            }
+        }
+    }
+
+    store_reset(next);
+
+    for (size_t i = 0; i < next->scratch_cap; i++) {
+        if (next->scratch_used[i]) {
+            int64_t key = next->scratch_keys[i];
+            step_life_target(cur, next, unpack_cx(key), unpack_cy(key));
+        }
+    }
+}
+
 /*
  * Generic rule path: evaluate the rule function cell by cell.
  *
@@ -642,77 +763,5 @@ void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule)
         return;
     }
 
-    count_map counts;
-    count_map_init(&counts);
-    if (counts.buckets == NULL) {
-        return; /* out of memory: `next` left untouched */
-    }
-
-    /* Phase 1: every alive cell of `cur` increments the neighbour count
-     * of each of its 8 neighbours in the temporary count map. */
-    for (chunk *c = cur->active; c != NULL; c = c->next) {
-        int cx = unpack_cx(c->key);
-        int cy = unpack_cy(c->key);
-        for (int by = 0; by < CHUNK_CELLS; by++) {
-            for (int bx = 0; bx < CHUNK_CELLS; bx++) {
-                int idx = by * CHUNK_CELLS + bx;
-                if (((c->words[idx >> 6] >> (idx & 63)) & 1) == 0) {
-                    continue;
-                }
-                int x = cx * CHUNK_CELLS + bx;
-                int y = cy * CHUNK_CELLS + by;
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        if (dx != 0 || dy != 0) {
-                            count_add(&counts, x + dx, y + dy);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /* `next` must be empty before it receives the new generation. */
-    store_reset(next);
-
-    /* Phase 2: apply B3/S23 to every counted cell and publish the result
-     * into `next`, maintaining popcounts, population and active list. */
-    for (size_t b = 0; b < counts.nbuckets; b++) {
-        for (count_entry *e = counts.buckets[b]; e != NULL; e = e->hnext) {
-            /* Current state of this chunk in `cur` (may be absent). */
-            chunk *src = table_find(cur, e->key);
-
-            uint64_t new_words[CHUNK_WORDS] = {0};
-            int new_pop = 0;
-            for (int idx = 0; idx < CHUNK_CELLS * CHUNK_CELLS; idx++) {
-                int n = e->counts[idx];
-                int alive = 0;
-                if (n == 3) {
-                    alive = 1;               /* birth */
-                } else if (n == 2 && src != NULL &&
-                           ((src->words[idx >> 6] >> (idx & 63)) & 1)) {
-                    alive = 1;               /* survival */
-                }
-                if (alive) {
-                    new_words[idx >> 6] |= (uint64_t)1 << (idx & 63);
-                    new_pop++;
-                }
-            }
-            if (new_pop == 0) {
-                continue;
-            }
-
-            chunk *dst = store_chunk_for(next, unpack_cx(e->key),
-                                         unpack_cy(e->key));
-            if (dst == NULL) {
-                continue; /* out of memory: cells stay dead */
-            }
-            memcpy(dst->words, new_words, sizeof(new_words));
-            dst->popcount = new_pop;
-            next->population += new_pop;
-            active_push(next, dst);
-        }
-    }
-
-    count_map_free(&counts);
+    step_life(cur, next);
 }
