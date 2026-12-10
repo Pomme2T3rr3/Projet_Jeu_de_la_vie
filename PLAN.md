@@ -1,7 +1,7 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `27ced05` ("Add dynamic rule loading (.dll/.so)").
+> Dernier commit : `e030963` ("Add pygame graphical interface over the shared C library").
 > L'état git doit être propre (aucune modification non commitée) si la session
 > précédente s'est terminée correctement.
 
@@ -41,14 +41,15 @@ du PDF est explicitement levée, pygame a été choisi.
 | 5 | Formats de fichiers sparse/dense (`pattern.c`) | DONE `0b1d2a8` |
 | 6 | Parser de fichier de config (`sim_config.c`) | DONE `4a43b1b` |
 | 7 | Chargement dynamique de règles (.dll/.so) (`rule.c`) | DONE `27ced05` |
-| 8 | Interface pygame + pont ctypes (DLL C) | **À FAIRE** |
-| 9 | Perfs / SWAR si nécessaire | À FAIRE |
+| 8 | Interface pygame + pont ctypes (DLL C) | DONE `e030963` |
+| 9 | Perfs / SWAR si nécessaire | **EN COURS** |
 | 10 | Packaging | À FAIRE |
 
-À la fin de l'étape 7, tout compile sans warning et les 5 suites de tests
+À la fin de l'étape 8, tout compile sans warning et les 5 suites de tests
 passent (test_chunks, test_dense, test_pattern, test_rule, test_sim_config).
-Smoke test CLI vérifié : `bin/life.exe -c cfg` charge la règle et affiche sa
-configuration ; mauvaise règle ⇒ message stderr + exit 1.
+`bin/liblife.dll` est construit et exporte toute l'API (vérifié avec objdump).
+La GUI pygame a été testée (driver factice SDL et vraie fenêtre) : chargement
+config/motif, animation, pause/step/zoom/pan, `end` + sauvegarde automatique.
 
 ## Décisions actées
 
@@ -165,131 +166,76 @@ Clés : `file` (requis), `rule` (.dll/.so, défaut Life), `end` (défaut infini)
 Flags de présence `has_end`/`has_save`/`has_savetype` ; `end` est `long long` ;
 `savetype` : 0=sparse, 1=dense.
 
-## ÉTAPE EN COURS — Étape 8 : interface pygame + pont ctypes
+## ÉTAPE 8 — DONE (`e030963`)
 
-### 8.1 — Build de la bibliothèque partagée (Makefile)
+Résumé de ce qui a été fait (ne pas refaire) :
+- Makefile : cible `$(LIB_DLL)` = `bin/liblife.dll` (`gcc -shared` +
+  `-Wl,--export-all-symbols`), `all` et `test` en dépendent. Exports vérifiés
+  avec `objdump -p bin/liblife.dll` : noms sans underscore, tous présents.
+- `chunk_store_dump_rect` ajouté à `chunks.h`/`chunks.c` (memset 0 + parcours
+  des chunks actifs, clipping du rectangle) et testé dans `test_chunks.c`
+  (`test_dump_rect` : cold vs get cellule à cellule, coordonnées négatives,
+  zone vide, tailles dégénérées).
+- `gui/life_gui.py` : parser de config C via miroir ctypes (`SimConfig`),
+  pattern_load, deux stores ping-pong, règle via `rule_module_open/get`
+  (pointeur opaque passé en `c_void_p`), rendu `dump_rect` →
+  `pygame.image.frombuffer(..., "P")` + palette + `transform.scale`,
+  pan/zoom ancré à la souris, Espace/S/+/-/flèches, HUD (gen, pop, état, fps,
+  zoom), `end` + sauvegarde auto (sparse/dense), cleanup dans `finally`.
+- pygame 2.6.1 installé dans Python 3.12.10.
+- Validé : tests C verts (6 suites), smoke test du pont ctypes (glider 10 gén.,
+  population 5, dump_rect=5, save OK), lancement GUI avec `SDL_VIDEODRIVER=dummy`
+  et vraie fenêtre (aucune erreur, `end=20` + save a produit le fichier).
 
-Ajouter une cible `liblife.dll` (64-bit Windows) : linker tous les
-`LIB_OBJS` en `-shared`.
+## ÉTAPE EN COURS — Étape 9 : performances (cible 10^5–10^6 steps/s)
 
-```make
-LIB_DLL := $(BIN_DIR)/liblife.dll
-$(LIB_DLL): $(LIB_OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) -shared $^ -o $@ -Wl,--out-implib,$(BIN_DIR)/liblife.dll.a
-```
+### 9.1 — Harnais de benchmark (d'abord MESURER)
 
-- Vérifier empiriquement que MinGW exporte automatiquement les symboles
-  (c'est le comportement par défaut de ld pour PE : `--export-all-symbols`
-  si aucun .def n'est fourni). Sinon, ajouter `-Wl,--export-all-symbols`.
-- Vérifier avec `objdump -p bin/liblife.dll | Select-String chunk_store`
-  que `chunk_store_new`, `chunk_store_step`, `chunk_store_dump_rect`,
-  `pattern_load`, `rule_module_open`, `rule_module_get`, `sim_config_parse_file`,
-  etc. sont exportés (sans underscore sur x86_64).
-- Ajouter `$(LIB_DLL)` aux dépendances de `test` (build systématique) et
-  vérifier `clean` (déjà : `del bin\*.dll`).
+Créer `bench/bench.c` + cible Makefile (hors `all`/`test`, build manuel
+`mingw32-make bench`) :
+- Chrono : `clock_gettime(CLOCK_MONOTONIC)` (dispo avec MinGW-w64/UCRT).
+- Cas (a) petit motif (glider ou R-pentomino, ~5–100 cellules) sur 200k
+  générations ⇒ mesure des gens/s « sparse » (c'est là que la cible
+  10^5–10^6 est réaliste).
+- Cas (b) soup moyen 256×256 ou 512×512 (~30 % de densité) sur ~200
+  générations => gens/s + population ; noter que les soups de Life
+  s'éteignent/stabilisent (la vitesse augmente quand la population baisse).
+- Cas (c) tuilage périodique de blinkers (population ~constante) pour une
+  mesure stable.
+- Afficher un tableau (cas, générations, temps, gens/s, population moyenne).
+- Ne pas mettre `bench` dans `test` (durée) ; ne pas casser les tests.
 
-### 8.2 — Helpers C pour l'interface (nouveaux, testés)
+### 9.2 — Optimiser le chemin rapide B3/S23
 
-Le GUI a besoin de lire une région rectangulaire (affichage) sans callback
-ctypes par cellule (trop lent). Ajouter à `chunks.h`/`chunks.c` :
+État actuel : Phase 1 = boucle sur chaque cellule vivante, 8 × `count_add`
+(hash + lookup dans la count map par voisin) ; Phase 2 = apply B3/S23 par
+chunk compté. Le coût dominant est le hash par cellule-voisin.
 
-```c
-/* out[(y-y0)*w + (x-x0)] = 0/1 pour le rectangle [x0,x0+w) x [y0,y0+h).
- * out doit contenir w*h octets ; la zone hors grille est à 0. */
-void chunk_store_dump_rect(const chunk_store *s, int x0, int y0, int w, int h,
-                           unsigned char *out);
-```
+Piste principale (SWAR par chunk, remplacer le chemin rapide) :
+- Pour chaque chunk actif et ses 8 voisins, extraire les bitboards 16×16 ;
+  calculer les 8 décalages (N, S, E, O, NE, NW, SE, SW) en respectant les
+  bords entre chunks voisins (bits de bord des chunks adjacents).
+- Sommer les 8 bitboards avec additionneur carry-save (pas de compteur
+  global), puis appliquer B3/S23 par cellule (`sum==3` birth ; `sum==2` &&
+  self survival) sur les chunks du voisinage.
+- Supprimer la count map globale et ses allocations : coût mémoire constant
+  et localité cache bien meilleure.
+- Conserver le chemin générique (`step_generic`) pour les règles externes.
+- Valider avec les tests existants (parité dense soup 30 gén., glider,
+  blinker, HighLife via test_rule) : aucune régression tolérée.
 
-Implémentation recommandée : `memset(out, 0, w*h)` puis itérer les chunks
-actifs (via la liste chaînée interne) et écrire uniquement les bits vivants
-qui tombent dans le rectangle. Test : soup aléatoire, comparer strictement
-`dump_rect` à `chunk_store_get` cellule par cellule, y compris avec
-coordonnées négatives et rectangle partiellement hors zone peuplée
-(ajouter dans `tests/test_chunks.c`).
+Pistes secondaires si besoin : éviter les `table_find` redondants en
+réutilisant les pointeurs de chunks voisins pendant le step ; simd AVX2
+seulement si le gain justifie la complexité (optionnel).
 
-Pour la config : **mirrorer la struct en ctypes** (l'ordre des champs est
-stable, aucune modification C nécessaire) :
+### 9.3 — Validation + commit
 
-```python
-class SimConfig(ctypes.Structure):
-    _fields_ = [
-        ("file", ctypes.c_char_p),
-        ("rule", ctypes.c_char_p),
-        ("end", ctypes.c_longlong),
-        ("has_end", ctypes.c_int),
-        ("fps", ctypes.c_int),
-        ("step", ctypes.c_int),
-        ("save", ctypes.c_char_p),
-        ("has_save", ctypes.c_int),
-        ("savetype", ctypes.c_int),
-        ("has_savetype", ctypes.c_int),
-    ]
-```
+- `mingw32-make test` vert, zéro warning ; benchmark avant/après documenté.
+- Commit : `Speed up the B3/S23 fast path with chunk SWAR` (ou similaire).
+- Mettre à jour PLAN.md (mesures, étape 9 DONE, étape 10).
 
-`sim_config_init(byref(cfg))`, `sim_config_parse_file(path, byref(cfg))`,
-`sim_config_free(byref(cfg))`. ctypes gère le padding exactement comme le
-compilateur pour la plateforme courante. Garder ce miroir synchronisé si la
-struct change.
+## Étapes suivantes (après 9)
 
-### 8.3 — GUI pygame (`gui/life_gui.py`)
-
-Créer un dossier `gui/`. Lancement : `python gui/life_gui.py -c config.conf`
-(depuis la racine du projet, pour que les chemins relatifs `rule=`/`file=`
-fonctionnent comme pour `life.exe`).
-
-Fonctionnalités minimales :
-- Charger la config via le parser C ; charger le motif (`pattern_load`).
-- Deux stores cur/next, ping-pong après chaque `chunk_store_step` ; règle
-  chargée via `rule_module_open(cfg.rule)` puis `rule_module_get` (garder le
-  handle ouvert jusqu'à la fin, il possède le pointeur de fonction).
-- Affichage : caméra (pan à la souris, zoom molette), `chunk_store_dump_rect`
-  sur la zone visible, rendu rapide :
-  `pygame.image.frombuffer(buf, (w, h), "P")` + `surf.set_palette([fond, cellule])`
-  puis `pygame.transform.scale(surf, (w*zoom, h*zoom))` et blit.
-  (Alternative : `pygame.surfarray` si numpy présent ; non requis.)
-- Contrôles : Espace = pause/reprise, `S` = un pas, `+/-` = vitesse,
-  `Echap` = quitter. Boucle à `cfg.fps` via `clock.tick(fps)` ; chaque frame
-  avance de `cfg.step` générations si en cours.
-- `end` : si `has_end`, s'arrêter après `end` générations totales ; si `save`,
-  sauvegarder (`pattern_save_sparse` ou `_dense` selon `savetype`) et le
-  signaler à l'écran. HUD : génération, population, état pause/run.
-- Gestion d'erreurs : config invalide / motif introuvable / DLL de règle
-  invalide ⇒ message clair sur stderr et exit 1 (mêmes règles que le CLI).
-
-### 8.4 — Pièges ctypes (Windows)
-
-- `chunk_store *` et `rule_module *` : opaque ⇒ `ctypes.c_void_p` partout.
-- `long` C sur Windows = 32 bits (`c_long` convient) ; coordonnées = `c_int`.
-- Pointeur de règle : `rule_module_get.restype = c_void_p`, puis déclarer
-  `chunk_store_step.argtypes = [c_void_p, c_void_p, c_void_p]` et passer le
-  pointeur reçu. Ne PAS essayer d'en faire un callable Python.
-- Toujours déclarer `argtypes`/`restype` (évite les corruptions silencieuses).
-- Ne pas passer un `bytes` Python à `chunk_store_dump_rect` : allouer
-  `(c_ubyte * (w*h))()` et le passer.
-- `pygame.image.frombuffer` accepte `bytes` ; le buffer 0/1 sert d'indices de
-  palette. Palette index 0 = fond, 1 = cellule.
-- Coordonnées : le coin haut-gauche de la vue est `(x0, y0)` ; le zoom entier
-  évite le flou (nearest-neighbor de `transform.scale`).
-
-### 8.5 — Validation + commit
-
-- Tests C verts (dont le nouveau `dump_rect`), zéro warning.
-- Smoke test GUI manuel : charger un config avec un glider, vérifier qu'il
-  se déplace, pause/step/zoom/pan, `end=10` + `save` produit le fichier.
-- Committer : `Add pygame graphical interface` (ou en 2 commits : helpers C,
-  puis GUI).
-- Mettre à jour `PLAN.md` (état étape 8 DONE, étape 9 en cours).
-
-Note : pygame doit être installé dans le Python 3.12 :
-`& "C:\Users\Damdamdeo\AppData\Local\Programs\Python\Python312\python.exe" -m pip install pygame`
-(vérifier d'abord s'il est déjà présent : `python -c "import pygame; print(pygame.version.ver)"`).
-
-## Étapes suivantes (après 8)
-
-- **Étape 9 — perfs** : mesurer steps/s (soup moyen, N générations, chrono C).
-  Le chemin rapide B3/S23 actuel (count map 16x16 + SWAR éventuel) doit viser
-  10^5–10^6 steps/s. Pistes : comptage de voisins SWAR par chunk, éviter les
-  lookups de hash redondants, spécialiser la boucle. Ne pas casser les tests.
 - **Étape 10 — packaging** : rassembler `bin/liblife.dll`, `gui/life_gui.py`,
   un config d'exemple et un README de lancement. Facultatif (projet non rendu).
 
@@ -304,6 +250,10 @@ Note : pygame doit être installé dans le Python 3.12 :
   vérifier `$LASTEXITCODE` (0 attendu).
 - Build CLI seul : `mingw32-make all` ; nettoyage : `mingw32-make clean`.
 - Python 3.12.10 : `C:\Users\Damdamdeo\AppData\Local\Programs\Python\Python312\python.exe`.
+- GUI : `& "...\python.exe" gui/life_gui.py -c sim.conf` (depuis la racine).
+  Test sans fenêtre : `$env:SDL_VIDEODRIVER="dummy"` avant de lancer.
+- pygame (déjà installé, 2.6.1) : `python -m pip install pygame` si besoin.
+- Benchmark (étape 9) : `mingw32-make bench` puis `bin/bench.exe`.
 - Exemple de config :
   ```
   file=glider.sparse
@@ -331,6 +281,12 @@ Note : pygame doit être installé dans le Python 3.12 :
   réutiliser `next` comme entrée sans recharger.
 - Les chemins `file=`/`rule=`/`save=` sont relatifs au répertoire courant :
   lancer le CLI et le GUI depuis la racine du projet.
+- GUI : le miroir ctypes `SimConfig` (dans `gui/life_gui.py`) doit rester
+  synchronisé avec `include/sim_config.h` (ordre des champs).
+- GUI : pour un test headless, `SDL_VIDEODRIVER=dummy` (la boucle tourne, la
+  fenêtre n'apparaît pas ; tuer le processus après quelques secondes).
+- `pygame.image.frombuffer` partage le buffer : la GUI passe `bytes(buf)`
+  (copie) avant `transform.scale`, et le buffer doit rester 0/1 (palette).
 
 ## Fichiers du projet
 
@@ -340,8 +296,10 @@ Note : pygame doit être installé dans le Python 3.12 :
   dense.c, pattern.c, rule.c, sim_config.c
 - `tests/` : test_chunks.c, test_dense.c, test_pattern.c, test_rule.c,
   test_sim_config.c, rule_highlife.c (DLL de test)
-- `gui/` : à créer (étape 8)
-- `bin/` : artefacts de build (life.exe, liblife.dll à venir, *.o, tests)
+- `gui/` : life_gui.py (pygame + ctypes)
+- `bench/` : à créer (étape 9)
+- `bin/` : artefacts de build (life.exe, liblife.dll, rule_highlife.dll,
+  *.o, tests)
 - `Makefile`, `AGENTS.md`, `PLAN.md`, `pdf_text.txt`, `projet-jeu-de-la-vie.pdf`
 
 ## Historique des commits
@@ -358,5 +316,7 @@ Note : pygame doit être installé dans le Python 3.12 :
 | 4a43b1b | 6 — parser de fichier de config |
 | 5b210cb | checkpoint PLAN.md |
 | 27ced05 | 7 — chargement dynamique de règles (.dll/.so) |
+| 7db256c | checkpoint PLAN.md (étape 8) |
+| e030963 | 8 — interface pygame + pont ctypes |
 
 Tous les tests verts, zéro warning à chaque étape.
