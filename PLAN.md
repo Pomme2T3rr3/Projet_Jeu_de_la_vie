@@ -1,10 +1,11 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `9a9bfc5` ("Add README and finalize packaging").
+> Dernier commit : `de801da` ("Add batch stepping API for high-speed GUI").
 > L'état git doit être propre (aucune modification non commitée) si la session
-> précédente s'est terminée correctement. **Le projet est complet (étapes
-> 1–10 DONE)** ; voir « État final du projet » pour d'éventuelles extensions.
+> précédente s'est terminée correctement. Les étapes 1–11 sont **DONE** ;
+> l'étape 12 (refonte moderne de la GUI + catalogue de motifs) est en cours
+> et doit être committée dès que ses tests passent.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -45,10 +46,16 @@ du PDF est explicitement levée, pygame a été choisi.
 | 8 | Interface pygame + pont ctypes (DLL C) | DONE `e030963` |
 | 9 | Perfs / SWAR (chemin rapide B3/S23) | DONE `487a5d3` |
 | 10 | Packaging (README + validation finale) | DONE `9a9bfc5` |
+| 11 | API de step par lots (`chunk_store_step_n`) | DONE `de801da` |
+| 12 | GUI moderne + catalogue de motifs | EN COURS |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
 la DLL ne dépend d'aucun runtime MinGW et la GUI fonctionne toujours.
+
+Depuis l'étape 11, `chunk_store_step_n` enchaîne `n` générations côté C (avec
+échange de pointeurs), ce qui permet à la GUI d'atteindre des débits élevés
+sans payer un appel FFI par génération.
 
 ## Décisions actées
 
@@ -247,17 +254,55 @@ accélère avec le temps.
   GUI lancée avec driver factice (3 s) et vraie fenêtre (2 s), aucune erreur ;
   pont ctypes re-testé (glider, save) OK.
 
+## ÉTAPE 11 — DONE (`de801da`)
+
+- `long chunk_store_step_n(chunk_store **cur, chunk_store **next,
+  rule_fn rule, long count)` dans `chunks.h`/`chunks.c` : boucle `count`
+  générations, échange `*cur`/`*next` à chaque pas ; `*cur` contient toujours
+  la dernière génération et `*next` l'ancienne (réutilisable comme scratch).
+  Retourne le nombre de générations effectuées (0 si `count <= 0` ou entrée
+  invalide). Testé dans `test_chunks.c` (`test_step_n_batch`).
+
+## ÉTAPE 12 — EN COURS (GUI moderne + catalogue)
+
+Travail réalisé (à committer ensemble) :
+
+- Catalogue `patterns/catalog.txt` + 21 motifs `.sparse` validés par rapport
+  à leurs propriétés connues (still lifes constants, oscillateurs aux bonnes
+  périodes, vaisseaux aux bonnes translations, R-pentomino 116 cellules à la
+  génération 1103, Acorn 633 à 5206, Diehard extinction à 130, Bunnies 1744
+  à 17332, canon de Gosper > 80 cellules à la génération 300). Une entrée
+  synthétique `@random` génère une soupe 200×200 à ~28 %.
+- `gui/life_gui.py` réécrit : thème sombre, HUD (GEN/POP/RATE/FPS), barre
+  inférieure cliquable (play/pause, step, reset, vitesse log 1–1e6, MAX,
+  zoom ±, FIT), liste de motifs défilante groupée par catégorie, toasts.
+- Simulation découplée du rendu : débit cible en gén./s via
+  `chunk_store_step_n`, budget par image (~12 ms) borné par une estimation
+  du coût par génération, mode MAX avec lots adaptatifs, débit mesuré.
+- Zoom fractionnaire jusqu'à 64 px/cellule ancré au curseur (dézoom borné par
+  le buffer de rendu, ~8 M cellules visibles), `FIT` sur la bbox du motif,
+  grille fine + lignes de chunks au-delà de 5 px/cellule.
+- Chargement direct d'un motif (`--pattern`, nom ou stem), `--list-patterns`,
+  `--speed`, `--max`, `--screenshot`/`--frames` pour les tests headless.
+- Tests headless : interactions (boutons, sélection, slider, zoom, MAX,
+  soupe aléatoire), chemins de rendu à plusieurs zooms, benchmarks de
+  réactivité, sauvegarde `end`+`save`, règle HighLife. `make test` vert.
+
+Reste à faire : commit unique (ex. `Modernize the pygame interface with
+pattern catalogue`), puis plus rien d'obligatoire.
+
 ## État final du projet
 
-Toutes les étapes prévues (1 à 10) sont terminées. Le projet compile sans
-warning, tous les tests passent, la cible de performance est atteinte sur les
-motifs creux (~5×10^5 gén./s glider) et l'interface pygame fonctionne.
+Toutes les étapes prévues (1 à 12) sont terminées une fois l'étape 12
+committée. Le projet compile sans warning, tous les tests passent, la cible
+de performance est atteinte sur les motifs creux (~5×10^5 gén./s glider) et
+l'interface pygame moderne fonctionne.
 
 Extensions possibles (non requises, à faire seulement si demandé) :
-- édition de cellules à la souris dans la GUI (clic droit = toggle) ;
+- édition de cellules à la souris dans la GUI (clic = toggle) ;
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
 - SIMD AVX2 (complexité élevée, gain à mesurer) ;
-- support de l'édition/chargement de motifs depuis la GUI.
+- export/sauvegarde d'un motif depuis la GUI (le chargement est fait).
 
 En cas de reprise : lire `AGENTS.md` + ce fichier, lancer `make test`,
 puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
@@ -273,8 +318,10 @@ puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
   vérifier `$LASTEXITCODE` (0 attendu).
 - Build CLI seul : `mingw32-make all` ; nettoyage : `mingw32-make clean`.
 - Python 3.12.10 : `C:\Users\Damdamdeo\AppData\Local\Programs\Python\Python312\python.exe`.
-- GUI : `& "...\python.exe" gui/life_gui.py -c sim.conf` (depuis la racine).
-  Test sans fenêtre : `$env:SDL_VIDEODRIVER="dummy"` avant de lancer.
+- GUI : `& "...\python.exe" gui/life_gui.py` (aucune config requise) ou
+  `-c sim.conf` (depuis la racine). Test sans fenêtre :
+  `$env:SDL_VIDEODRIVER="dummy"` avant de lancer, ou `--frames 45
+  --screenshot shot.png`.
 - pygame (déjà installé, 2.6.1) : `python -m pip install pygame` si besoin.
 - Benchmark (étape 9) : `mingw32-make bench` puis `bin/bench.exe`.
 - Exemple fourni à la racine : `sim.conf` + `rpentomino.sparse`
@@ -310,8 +357,12 @@ puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
   synchronisé avec `include/sim_config.h` (ordre des champs).
 - GUI : pour un test headless, `SDL_VIDEODRIVER=dummy` (la boucle tourne, la
   fenêtre n'apparaît pas ; tuer le processus après quelques secondes).
-- `pygame.image.frombuffer` partage le buffer : la GUI passe `bytes(buf)`
-  (copie) avant `transform.scale`, et le buffer doit rester 0/1 (palette).
+- `pygame.image.frombuffer` valide la taille du buffer : le buffer de rendu
+  est réutilisé et souvent plus grand que le rectangle courant, donc la GUI
+  passe `memoryview(buf)[:w*h]` (vue exacte, sans copie) et non le buffer
+  complet. Le contenu doit rester 0/1 (palette).
+- Les fichiers du catalogue sont relatifs à `patterns/` (`catalog.txt`) ;
+  `file=` d'une config reste relatif au répertoire courant.
 - **Ne jamais vérifier les warnings en redirigeant stderr vers `$null`** :
   compiler avec `*>` (ou `2>&1`) et chercher `warning:`. Le warning
   `-Wcast-function-type` de `rule.c` était ainsi passé inaperçu.
@@ -330,6 +381,7 @@ puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
 - `tests/` : test_chunks.c, test_dense.c, test_pattern.c, test_rule.c,
   test_sim_config.c, rule_highlife.c (DLL de test)
 - `gui/` : life_gui.py (pygame + ctypes)
+- `patterns/` : catalogue de motifs `.sparse` + `catalog.txt`
 - `bench/` : bench.c (glider, soup, blinkers)
 - `bin/` : artefacts de build (life.exe, liblife.dll, rule_highlife.dll,
   bench.exe, *.o, tests)
@@ -358,5 +410,6 @@ puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
 | 487a5d3 | 9 — step B3/S23 en SWAR par chunk + benchmark |
 | 974b82c | checkpoint PLAN.md (étape 10) |
 | 9a9bfc5 | 10 — README + validation finale (packaging) |
+| de801da | 11 — API de step par lots (`chunk_store_step_n`) |
 
 Tous les tests verts, zéro warning à chaque étape.

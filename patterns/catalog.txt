@@ -1,0 +1,23 @@
+# category|display name|sparse file (@random = generated)
+Still lifes|Block|still_lifes/block.sparse
+Still lifes|Beehive|still_lifes/beehive.sparse
+Still lifes|Loaf|still_lifes/loaf.sparse
+Still lifes|Tub|still_lifes/tub.sparse
+Still lifes|Pond|still_lifes/pond.sparse
+Oscillators|Blinker|oscillators/blinker.sparse
+Oscillators|Toad|oscillators/toad.sparse
+Oscillators|Beacon|oscillators/beacon.sparse
+Oscillators|Pulsar|oscillators/pulsar.sparse
+Oscillators|Pentadecathlon|oscillators/pentadecathlon.sparse
+Oscillators|Queen Bee Shuttle|oscillators/queen_bee_shuttle.sparse
+Spaceships|Glider|spaceships/glider.sparse
+Spaceships|LWSS|spaceships/lwss.sparse
+Spaceships|MWSS|spaceships/mwss.sparse
+Spaceships|HWSS|spaceships/hwss.sparse
+Spaceships|Loafer|spaceships/loafer.sparse
+Methuselahs|R-pentomino|methuselahs/r_pentomino.sparse
+Methuselahs|Acorn|methuselahs/acorn.sparse
+Methuselahs|Diehard|methuselahs/diehard.sparse
+Methuselahs|Bunnies|methuselahs/bunnies.sparse
+Guns|Gosper Glider Gun|guns/gosper_glider_gun.sparse
+Generators|Random Soup|@random

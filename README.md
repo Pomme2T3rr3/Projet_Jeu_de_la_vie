@@ -34,29 +34,70 @@ warning.
 ### Interface graphique (pygame)
 
 ```powershell
-python gui/life_gui.py -c sim.conf
+python gui/life_gui.py                    # catalogue intégré, R-pentomino
+python gui/life_gui.py -c sim.conf        # motif et règle d'un fichier de config
+python gui/life_gui.py --pattern acorn    # motif du catalogue
+python gui/life_gui.py --list-patterns    # liste les motifs disponibles
 ```
 
 À lancer depuis la racine du projet (les chemins `file=`, `rule=`, `save=`
-sont relatifs au répertoire courant).
+sont relatifs au répertoire courant). Sans `-c`, la GUI démarre sur le
+catalogue de motifs et la règle Life, aucun fichier n'est requis.
 
-Contrôles :
+L'interface est entièrement cliquable : barre de transport (lecture/pause,
+pas-à-pas, réinitialisation), curseur de vitesse logarithmique de 1 à
+1 000 000 gén./s, mode `MAX`, boutons de zoom et `FIT`, et une barre latérale
+défilante regroupant les motifs par catégorie.
 
 | Touche / souris | Action |
 |---|---|
 | Espace | pause / reprise |
 | `S` | avance d'une génération (en pause) |
-| `+` / `-` | augmente / diminue la vitesse (fps cible) |
-| molette | zoom autour du curseur |
+| `R` | recharge le motif courant |
+| `M` | bascule le mode `MAX` (débit maximal) |
+| `+` / `-` | double / divise par deux la vitesse cible |
+| `F` / `Home` | cadre le motif courant |
+| molette | zoom autour du curseur (jusqu'à 64 px/cellule) |
 | clic-glisser / flèches | déplacement de la vue |
 | Échap | quitter |
 
-Le HUD affiche la génération, la population, l'état, les fps et le zoom.
+Le HUD affiche la génération, la population, le débit mesuré et les fps.
+La vitesse cible est découplée du rendu : la simulation exécute des lots de
+générations via `chunk_store_step_n` pendant qu'une image est dessinée à
+~60 fps ; une génération coûteuse ne bloque jamais l'interface plus d'une
+douzaine de millisecondes. En mode `MAX`, la taille des lots s'adapte au
+temps disponible par image.
+
 Si la config contient `end` et `save`, la simulation s'arrête à la
 génération `end` et sauvegarde automatiquement le résultat.
 
 Un exemple prêt à l'emploi est fourni : `sim.conf` charge le R-pentomino
 (`rpentomino.sparse`), un motif chaotique qui vit plus de 1000 générations.
+
+### Catalogue de motifs
+
+Les motifs sont des fichiers `patterns/<catégorie>/*.sparse` décrits par
+`patterns/catalog.txt` (une ligne `catégorie|nom affiché|fichier`). Le
+catalogue fourni couvre les still lifes, oscillateurs, vaisseaux, methuselahs
+et canons classiques, plus une soupe aléatoire synthétique :
+
+| Catégorie | Motifs |
+|---|---|
+| Still lifes | Block, Beehive, Loaf, Tub, Pond |
+| Oscillators | Blinker, Toad, Beacon, Pulsar, Pentadecathlon, Queen Bee Shuttle |
+| Spaceships | Glider, LWSS, MWSS, HWSS, Loafer |
+| Methuselahs | R-pentomino, Acorn, Diehard, Bunnies |
+| Guns | Gosper Glider Gun |
+| Generators | Random Soup (générée) |
+
+Ajouter un motif revient à déposer un `.sparse` et une ligne dans
+`catalog.txt`. Sans `catalog.txt`, la GUI scanne récursivement le dossier
+`patterns/` et dérive les noms des fichiers.
+
+Options de développement : `--speed N` (débit initial), `--max` (démarrage en
+mode `MAX`), `--frames N` (quitte après N images) et `--screenshot f.png`
+(enregistre une image puis quitte), utiles pour les tests sans fenêtre
+(`SDL_VIDEODRIVER=dummy`).
 
 ### Ligne de commande
 
@@ -111,7 +152,9 @@ savetype=sparse
   recyclés, population maintenue incrémentalement.
 - **Double buffer** : `chunk_store_step(cur, next, rule)` calcule la
   génération suivante dans `next` (remis à zéro) ; la GUI échange les deux
-  stores.
+  stores. `chunk_store_step_n` enchaîne `n` générations en C et échange les
+  pointeurs lui-même, ce qui supprime le coût d'un appel Python par
+  génération à haute vitesse.
 - **Chemin rapide B3/S23 bit-parallèle (SWAR)** : comptage des voisins par
   plans de bits sur des lignes étendues de 18 bits, sans compteur par
   cellule ni lookup de hachage par voisin (~15 000 gén./s soup 256×256,
@@ -137,6 +180,7 @@ include/   en-têtes publics (chunks, dense, pattern, rule, sim_config)
 src/       moteur C + CLI
 tests/     suites de tests + DLL de règle HighLife
 gui/       interface pygame (ctypes)
+patterns/  catalogue de motifs .sparse (catalog.txt)
 bench/     harnais de performance
 bin/       artefacts de compilation (ignoré par git)
 ```
