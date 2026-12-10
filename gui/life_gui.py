@@ -37,6 +37,7 @@ except ImportError:
     sys.exit("error: pygame is required (python -m pip install pygame)")
 
 import app_settings
+import rule_presets
 import ui_themes
 
 # ---------------------------------------------------------------------------
@@ -57,6 +58,11 @@ class SimConfig(ctypes.Structure):
         ("savetype", ctypes.c_int),
         ("has_savetype", ctypes.c_int),
     ]
+
+
+class LifeBS(ctypes.Structure):
+    """Mirror of life_bs_rule from include/rule.h."""
+    _fields_ = [("birth", ctypes.c_uint), ("survive", ctypes.c_uint)]
 
 
 # Signature of chunk_store_for_each's callback.
@@ -107,6 +113,18 @@ def load_engine():
     lib.chunk_store_step_n.argtypes = [
         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
         ctypes.c_void_p, ctypes.c_long]
+    lib.chunk_store_step_bs.restype = None
+    lib.chunk_store_step_bs.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                        ctypes.POINTER(LifeBS)]
+    lib.chunk_store_step_bs_n.restype = ctypes.c_long
+    lib.chunk_store_step_bs_n.argtypes = [
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(LifeBS), ctypes.c_long]
+    lib.life_bs_parse.restype = ctypes.c_int
+    lib.life_bs_parse.argtypes = [ctypes.POINTER(LifeBS), ctypes.c_char_p]
+    lib.life_bs_format.restype = ctypes.c_char_p
+    lib.life_bs_format.argtypes = [ctypes.POINTER(LifeBS), ctypes.c_char_p,
+                                   ctypes.c_size_t]
     lib.chunk_store_dump_rect.restype = None
     lib.chunk_store_dump_rect.argtypes = [
         ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -357,14 +375,21 @@ class App:
 
         self.rule_mod = None
         self.rule_fn = None
+        self.bs_rule = None
+        self.rule_spec = rule_presets.DEFAULT
+        self.rule_label = rule_presets.label_for(self.rule_spec)
+        self.rule_edit = self.rule_spec
+        self.rule_edit_active = False
         if self.rule_path:
             self.rule_mod = lib.rule_module_open(
                 os.fsencode(self.rule_path))
             if not self.rule_mod:
                 sys.exit("error: cannot load rule '%s'" % self.rule_path)
             self.rule_fn = lib.rule_module_get(self.rule_mod)
-        self.rule_label = (os.path.basename(self.rule_path)
-                           if self.rule_path else "Life (B3/S23)")
+            self.rule_label = os.path.basename(self.rule_path)
+        else:
+            self.set_bs_rule(self.settings.get("last_rule") or
+                             rule_presets.DEFAULT, save=False, quiet=True)
 
         self.cur = None
         self.nxt = None
@@ -632,8 +657,13 @@ class App:
             n = min(n, remaining)
         a = ctypes.c_void_p(self.cur)
         b = ctypes.c_void_p(self.nxt)
-        done = self.lib.chunk_store_step_n(ctypes.byref(a), ctypes.byref(b),
-                                           self.rule_fn, n)
+        if self.bs_rule is not None:
+            done = self.lib.chunk_store_step_bs_n(
+                ctypes.byref(a), ctypes.byref(b), ctypes.byref(self.bs_rule),
+                n)
+        else:
+            done = self.lib.chunk_store_step_n(
+                ctypes.byref(a), ctypes.byref(b), self.rule_fn, n)
         if done <= 0:
             return 0
         self.cur, self.nxt = a.value, b.value
@@ -737,12 +767,42 @@ class App:
         s["speed"] = float(self.target_speed)
         s["max_mode"] = bool(self.max_mode)
         s["last_pattern"] = self.pattern_key
+        if self.bs_rule is not None:
+            s["last_rule"] = self.rule_spec
         try:
             s["window"] = [self.screen.get_width(),
                            self.screen.get_height()]
         except (pygame.error, AttributeError):
             pass
         app_settings.save(self.settings_path, s)
+
+    def set_bs_rule(self, spec, save=True, quiet=False):
+        """Switch to a built-in B/S rule, replacing any dynamic module."""
+        rule = LifeBS()
+        text = str(spec).strip().encode("ascii", "ignore")
+        if self.lib.life_bs_parse(ctypes.byref(rule), text) != 0:
+            if not quiet:
+                self.toast("Invalid rule: %s (use B3/S23)" % spec, 3.0)
+            return False
+        buf = ctypes.create_string_buffer(24)
+        canonical = self.lib.life_bs_format(
+            ctypes.byref(rule), ctypes.cast(buf, ctypes.c_char_p), len(buf))
+        self.rule_spec = (canonical.decode("ascii")
+                          if canonical else rule_presets.DEFAULT)
+        if self.rule_mod:
+            self.lib.rule_module_close(self.rule_mod)
+            self.rule_mod = None
+        self.rule_fn = None
+        self.rule_path = None
+        self.bs_rule = rule
+        self.rule_label = rule_presets.label_for(self.rule_spec)
+        self.rule_edit = self.rule_spec
+        self.rule_edit_active = False
+        self.settings["last_rule"] = self.rule_spec
+        if save:
+            self.save_settings()
+            self.toast("Rule: %s" % self.rule_label, 2.2)
+        return True
 
     def set_theme(self, name, fade=True):
         if name not in ui_themes.BY_NAME or name == self.theme_name:
@@ -789,6 +849,7 @@ class App:
         if not self.settings_open:
             return
         self.settings_open = False
+        self.rule_edit_active = False
         if self._resume_after_settings and not self.done:
             self.running = True
         self._resume_after_settings = False
@@ -801,6 +862,7 @@ class App:
         self.settings["window"] = win
         self.settings["recent"] = []
         self.set_theme(self.settings["theme"])
+        self.set_bs_rule(rule_presets.DEFAULT)
         self.save_settings()
         self.layout()
         self.toast("Settings reset to defaults")
@@ -1006,16 +1068,36 @@ class App:
                                            "value": key})
                 ty += 36
         elif tab == "Simulation":
-            items = (("rule", "Simulation rule"),
-                     ("cycle_detect", "Detect cycles and auto-pause"),
-                     ("timeline", "Timeline snapshots"),
-                     ("auto_pause_extinct", "Pause when population extinct"),
-                     ("apply_rle_rule", "Apply rule stored in RLE files"))
-            content_h = 20 + len(items) * 40 + 30
+            presets = rule_presets.PRESETS
+            cols = 3 if content.w >= 560 else 2
+            gap = 8
+            chip_h = 30
+            chip_w = (content.w - gap * (cols - 1)) // cols
+            rows = (len(presets) + cols - 1) // cols
+            toggles = (("cycle_detect", "Detect cycles and auto-pause"),
+                       ("timeline", "Timeline snapshots"),
+                       ("auto_pause_extinct", "Pause when population extinct"),
+                       ("apply_rle_rule", "Apply rule stored in RLE files"))
+            content_h = (28 + rows * (chip_h + 6) + 12 + 46 + 14 +
+                         len(toggles) * 40 + 10)
             self.settings_scroll = clamp(
                 self.settings_scroll, 0, max(0, content_h - content.h))
-            ty = content.y + 16 - self.settings_scroll
-            for key, _label in items:
+            ty = content.y + 28 - self.settings_scroll
+            for index, (name, spec, _desc) in enumerate(presets):
+                col = index % cols
+                row = index // cols
+                r = pygame.Rect(content.x + col * (chip_w + gap),
+                                ty + row * (chip_h + 6), chip_w, chip_h)
+                self.settings_hits.append({"rect": r,
+                                           "kind": "rule_preset",
+                                           "value": name})
+            ty += rows * (chip_h + 6) + 12
+            custom = pygame.Rect(content.x, ty, content.w, 42)
+            self.settings_hits.append({"rect": custom,
+                                       "kind": "rule_custom",
+                                       "value": None})
+            ty += 46 + 14
+            for key, _label in toggles:
                 r = pygame.Rect(content.x, ty, content.w, 38)
                 self.settings_hits.append({"rect": r,
                                            "kind": "sim_row",
@@ -1111,6 +1193,20 @@ class App:
     def on_key(self, event):
         key = event.key
         if self.settings_open:
+            if self.rule_edit_active:
+                if key == pygame.K_ESCAPE:
+                    self.rule_edit_active = False
+                    self.rule_edit = self.rule_spec
+                elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    self.set_bs_rule(self.rule_edit)
+                    self.layout()
+                elif key == pygame.K_BACKSPACE:
+                    self.rule_edit = self.rule_edit[:-1]
+                else:
+                    ch = event.unicode.upper()
+                    if ch in "BS0123456789/ " and len(self.rule_edit) < 20:
+                        self.rule_edit += ch
+                return True
             if key == pygame.K_ESCAPE or key == pygame.K_F1:
                 self.close_settings()
             elif key == pygame.K_TAB:
@@ -1193,6 +1289,7 @@ class App:
         if modal is None:
             return False
         if not modal.collidepoint(pos):
+            self.rule_edit_active = False
             self.close_settings()
             return True
         for hit in self.settings_hits:
@@ -1201,6 +1298,8 @@ class App:
                 continue
             kind = hit["kind"]
             value = hit["value"]
+            if kind != "rule_custom":
+                self.rule_edit_active = False
             if kind == "theme":
                 if not self.settings_content.colliderect(rect):
                     continue
@@ -1214,14 +1313,21 @@ class App:
                 self.settings_scroll = 0.0
                 self.layout()
             elif kind == "brush":
-                self.settings["brush"] = int(value)
-                self.save_settings()
-                self.layout()
+                if self.settings_content.colliderect(rect):
+                    self.settings["brush"] = int(value)
+                    self.save_settings()
+                    self.layout()
             elif kind == "sim_row":
-                if value == "rule":
-                    self.toast("Rule selection is coming next", 2.5)
-                else:
+                if self.settings_content.colliderect(rect):
                     self.toggle_setting(value)
+            elif kind == "rule_preset":
+                if self.settings_content.colliderect(rect):
+                    self.set_bs_rule(rule_presets.BY_NAME[value])
+                    self.layout()
+            elif kind == "rule_custom":
+                if self.settings_content.colliderect(rect):
+                    self.rule_edit_active = True
+                    self.rule_edit = ""
             elif kind == "reset":
                 self.reset_settings()
             elif kind == "close":
@@ -1870,8 +1976,64 @@ class App:
     def draw_settings_simulation(self):
         content = self.settings_content
         f = self.fonts
+        self.text(f["tiny"], "RULE PRESETS", C.faint,
+                  (content.x, content.y + 8 - self.settings_scroll))
+        for hit in self.settings_hits:
+            if hit["kind"] != "rule_preset":
+                continue
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            spec = rule_presets.BY_NAME[hit["value"]]
+            active = spec == self.rule_spec
+            hover = rect.collidepoint(self.hover_pos)
+            if active:
+                fill = C.accent_dim
+                border = C.accent
+            else:
+                fill = C.hover if hover else C.panel2
+                border = C.border
+            pygame.draw.rect(self.screen, fill, rect, border_radius=8)
+            pygame.draw.rect(self.screen, border, rect, width=1,
+                             border_radius=8)
+            self.text(f["small"], hit["value"],
+                      C.accent if active else C.text,
+                      (rect.x + 9, rect.centery), "midleft")
+            img = f["tiny"].render(spec, True,
+                                   C.accent if active else C.faint)
+            self.screen.blit(img, (rect.right - 8 - img.get_width(),
+                                   rect.centery - img.get_height() // 2))
+
+        for hit in self.settings_hits:
+            if hit["kind"] != "rule_custom":
+                continue
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            active = self.rule_edit_active
+            pygame.draw.rect(self.screen, C.panel2, rect, border_radius=8)
+            pygame.draw.rect(self.screen,
+                             C.accent if active else C.border, rect,
+                             width=2 if active else 1, border_radius=8)
+            self.text(f["tiny"], "CUSTOM B/S - TYPE A RULE THEN ENTER",
+                      C.faint, (rect.x + 9, rect.y - 4))
+            shown = self.rule_edit if active else self.rule_spec
+            color = C.accent if active else C.text
+            if active and not shown:
+                shown = self.rule_spec
+                color = C.faint
+            img = f["body_b"].render(shown, True, color)
+            self.screen.blit(img, (rect.x + 10, rect.centery - img.get_height() // 2))
+            if active and int(time.perf_counter() * 2) % 2 == 0:
+                caret = rect.x + 12 + (0 if not self.rule_edit
+                                       else img.get_width())
+                pygame.draw.line(self.screen, C.accent,
+                                 (caret, rect.centery - 8),
+                                 (caret, rect.centery + 8), 2)
+            self.text(f["tiny"], "ENTER", C.faint,
+                      (rect.right - 10, rect.centery), "midright")
+
         labels = {
-            "rule": ("Simulation rule", "Life B3/S23 by default"),
             "cycle_detect": ("Detect cycles and auto-pause",
                              "Hash the grid to find oscillator periods"),
             "timeline": ("Timeline snapshots",
@@ -1895,12 +2057,6 @@ class App:
             self.text(f["body"], title, C.text, (rect.x + 6, rect.y + 4))
             self.text(f["small"], subtitle, C.faint,
                       (rect.x + 6, rect.y + 20))
-            if key == "rule":
-                label = getattr(self, "rule_label", "Life (B3/S23)")
-                img = f["small"].render(label, True, C.accent)
-                self.screen.blit(img, (rect.right - 12 - img.get_width(),
-                                       rect.y + 12))
-                continue
             self.draw_switch(rect.right - 46, rect.y + 8,
                              bool(self.settings.get(key)))
 
@@ -1928,10 +2084,8 @@ class App:
                       C.accent if active else C.text, rect.center, "center")
         y = content.y + 88
         lines = [
-            "Left click paints living cells, right click erases.",
-            "Drag to paint; the simulation pauses on the first edit.",
-            "Ctrl+Z undoes a stroke, Ctrl+Y redoes it.",
-            "B cycles the brush size.  Changes apply immediately.",
+            "Brush size is saved and used by the painting tools.",
+            "Painting, erasing and undo arrive with the editing update.",
             "Use Reset (R) to reload the original catalogue pattern.",
         ]
         for line in lines:

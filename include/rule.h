@@ -16,10 +16,43 @@
 #ifndef RULE_H
 #define RULE_H
 
+#include <stddef.h>
+
 typedef int (*rule_fn)(int c[9]);
 
 /* Built-in Conway Life rule (B3/S23). */
 int rule_life(int c[9]);
+
+/*
+ * Built-in outer-totalistic B/S rule.
+ *
+ * `birth` and `survive` are 9-bit masks: bit n applies to a cell with n
+ * live neighbours. The engine has a native, context-aware path for these
+ * rules, so no dynamic library is needed for the common presets.
+ */
+typedef struct {
+    unsigned birth;
+    unsigned survive;
+} life_bs_rule;
+
+/* Parse "B3/S23" (case-insensitive, spaces tolerated around '/'). Each
+ * digit 0-8 may appear at most once per side; either side may be empty.
+ * Returns 0 on success, -1 on a syntax error; `out` is untouched on
+ * error. */
+int life_bs_parse(life_bs_rule *out, const char *text);
+
+/* Write the canonical "B3/S23" form into `buf` (at least 24 bytes).
+ * Returns buf. */
+char *life_bs_format(const life_bs_rule *r, char *buf, size_t buflen);
+
+/* Number of live neighbours of the centre cell (c[4] excluded). */
+int life_bs_neighbours(const int c[9]);
+
+/* Evaluate a B/S rule on a row-major 3x3 window. */
+int life_bs_eval(const life_bs_rule *r, const int c[9]);
+
+/* True when the rule is exactly Conway Life B3/S23. */
+int life_bs_is_life(const life_bs_rule *rule);
 
 /*
  * Opaque handle for a rule loaded from a dynamic library (.dll on

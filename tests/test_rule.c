@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "chunks.h"
 #include "dense.h"
@@ -237,6 +238,154 @@ static void test_highlife_differs_from_life(void)
     printf("test_highlife_differs_from_life: OK\n");
 }
 
+static void dense_step_bs(dense_grid *src, dense_grid *dst,
+                          const life_bs_rule *rule)
+{
+    int w = src->w, h = src->h;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int c[9];
+            int k = 0;
+            int all_dead = 1;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    c[k++] = dense_get(src, x + dx, y + dy) ? 1 : 0;
+                    if ((dx != 0 || dy != 0) && c[k - 1]) {
+                        all_dead = 0;
+                    }
+                }
+            }
+            int next = life_bs_eval(rule, c) ? 1 : 0;
+            if (all_dead) {
+                next = 0;
+            }
+            dense_set(dst, x, y, next);
+        }
+    }
+}
+
+static void test_bs_parser(void)
+{
+    life_bs_rule r;
+    char buf[32];
+
+    assert(life_bs_parse(&r, "B3/S23") == 0);
+    assert(r.birth == 0x08u);
+    assert(r.survive == 0x0Cu);
+    assert(life_bs_is_life(&r));
+
+    assert(life_bs_parse(&r, " b36 / s23 ") == 0);
+    assert(r.birth == 0x48u);
+    assert(r.survive == 0x0Cu);
+    assert(!life_bs_is_life(&r));
+
+    assert(life_bs_parse(&r, "B/S") == 0);
+    assert(r.birth == 0 && r.survive == 0);
+
+    assert(life_bs_parse(&r, "B012345678/S012345678") == 0);
+    assert(r.birth == 0x1FFu && r.survive == 0x1FFu);
+
+    assert(life_bs_parse(&r, "") == -1);
+    assert(life_bs_parse(&r, "3/23") == -1);
+    assert(life_bs_parse(&r, "B9/S23") == -1);
+    assert(life_bs_parse(&r, "B33/S23") == -1);
+    assert(life_bs_parse(&r, "B3S23") == -1);
+    assert(life_bs_parse(&r, "B3/S23x") == -1);
+    assert(life_bs_parse(NULL, "B3/S23") == -1);
+    assert(life_bs_parse(&r, NULL) == -1);
+
+    assert(life_bs_parse(&r, "B36/S23") == 0);
+    assert(strcmp(life_bs_format(&r, buf, sizeof(buf)), "B36/S23") == 0);
+    assert(life_bs_parse(&r, "B3/S23") == 0);
+    assert(strcmp(life_bs_format(&r, buf, sizeof(buf)), "B3/S23") == 0);
+
+    printf("test_bs_parser: OK\n");
+}
+
+static void test_bs_engine_vs_reference(void)
+{
+    life_bs_rule hl;
+    assert(life_bs_parse(&hl, "B36/S23") == 0);
+
+    const int w = 96, h = 96;
+    const int margin = 24;
+    const int gens = 30;
+
+    dense_grid ref_a, ref_b;
+    assert(dense_new(&ref_a, w, h) == 0);
+    assert(dense_new(&ref_b, w, h) == 0);
+    chunk_store *cur = chunk_store_new();
+    chunk_store *next = chunk_store_new();
+    assert(cur != NULL && next != NULL);
+
+    uint64_t seed = 987654321ULL;
+    for (int y = margin; y < h - margin; y++) {
+        for (int x = margin; x < w - margin; x++) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            int alive = (int)((seed >> 40) & 1);
+            dense_set(&ref_a, x, y, alive);
+            chunk_store_set(cur, x, y, alive);
+        }
+    }
+
+    for (int gen = 0; gen < gens; gen++) {
+        chunk_store_step_bs(cur, next, &hl);
+        chunk_store *tmp = cur;
+        cur = next;
+        next = tmp;
+        dense_step_bs(&ref_a, &ref_b, &hl);
+        dense_swap(&ref_a, &ref_b);
+        if (chunk_store_population(cur) != dense_population(&ref_a)) {
+            fprintf(stderr, "B/S divergence at gen %d: chunk=%ld dense=%d\n",
+                    gen, chunk_store_population(cur),
+                    dense_population(&ref_a));
+            break;
+        }
+    }
+    assert(chunk_store_population(cur) == dense_population(&ref_a));
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            assert(chunk_store_get(cur, x, y) == dense_get(&ref_a, x, y));
+        }
+    }
+
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    dense_free(&ref_a);
+    dense_free(&ref_b);
+    printf("test_bs_engine_vs_reference: OK\n");
+}
+
+static void test_bs_step_n_swap(void)
+{
+    life_bs_rule life;
+    assert(life_bs_parse(&life, "B3/S23") == 0);
+
+    chunk_store *a = chunk_store_new();
+    chunk_store *b = chunk_store_new();
+    assert(a != NULL && b != NULL);
+    chunk_store_set(a, 0, 0, 1);
+    chunk_store_set(a, 1, 0, 1);
+    chunk_store_set(a, 2, 0, 1); /* blinker */
+
+    chunk_store *cur = a, *next = b;
+    assert(chunk_store_step_bs_n(&cur, &next, &life, 2) == 2);
+    assert(chunk_store_population(cur) == 3);
+    assert(chunk_store_get(cur, 0, 0) == 1);
+    assert(chunk_store_get(cur, 1, 0) == 1);
+    assert(chunk_store_get(cur, 2, 0) == 1);
+    assert(chunk_store_get(cur, 1, -1) == 0);
+    assert(chunk_store_get(cur, 1, 1) == 0);
+
+    assert(chunk_store_step_bs_n(NULL, &next, &life, 1) == 0);
+    assert(chunk_store_step_bs_n(&cur, &next, NULL, 1) == 0);
+    assert(chunk_store_step_bs_n(&cur, &next, &life, -1) == 0);
+
+    chunk_store_free(cur);
+    chunk_store_free(next);
+    printf("test_bs_step_n_swap: OK\n");
+}
+
 static void test_error_paths(void)
 {
     /* Missing file. */
@@ -256,6 +405,9 @@ static void test_error_paths(void)
 int main(void)
 {
     test_builtin_rule();
+    test_bs_parser();
+    test_bs_engine_vs_reference();
+    test_bs_step_n_swap();
     test_highlife_engine_vs_reference();
     test_highlife_differs_from_life();
     test_error_paths();

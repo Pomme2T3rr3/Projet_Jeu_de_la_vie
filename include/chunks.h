@@ -46,6 +46,15 @@ void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule);
 long chunk_store_step_n(chunk_store **cur, chunk_store **next, rule_fn rule,
                         long count);
 
+/* Built-in B/S variants: same contract, but the rule is an outer-totalistic
+ * birth/survival mask pair evaluated natively in C. Life (B3/S23) still uses
+ * the SWAR fast path. `rule` must not be NULL. */
+void chunk_store_step_bs(chunk_store *cur, chunk_store *next,
+                         const life_bs_rule *rule);
+
+long chunk_store_step_bs_n(chunk_store **cur, chunk_store **next,
+                           const life_bs_rule *rule, long count);
+
 /* Number of non-empty chunks currently stored. */
 int chunk_store_active_chunks(const chunk_store *s);
 

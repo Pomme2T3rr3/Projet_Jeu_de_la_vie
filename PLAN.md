@@ -1,10 +1,11 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `35fe725` ("Modernize the pygame interface with pattern
-> catalogue"). L'état git doit être propre (aucune modification non commitée)
-> si la session précédente s'est terminée correctement. **Les étapes 1–12 sont
-> DONE** ; voir « État final du projet » pour d'éventuelles extensions.
+> Dernier commit : `0e8ea1a` ("Add themes, animated UI and persistent
+> settings"). L'état git doit être propre (aucune modification non commitée)
+> si la session précédente s'est terminée correctement. **Les étapes 1–14 sont
+> DONE** (l'étape 14 est commitée dans le commit suivant ce checkpoint) ; la
+> suite est décrite dans « ÉTAPE EN COURS ».
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -47,7 +48,8 @@ du PDF est explicitement levée, pygame a été choisi.
 | 10 | Packaging (README + validation finale) | DONE `9a9bfc5` |
 | 11 | API de step par lots (`chunk_store_step_n`) | DONE `de801da` |
 | 12 | GUI moderne + catalogue de motifs | DONE `35fe725` |
-| 13 | Thèmes (20), réglages persistants, animations, menu F1 | DONE (commit suivant) |
+| 13 | Thèmes (20), réglages persistants, animations, menu F1 | DONE `0e8ea1a` |
+| 14 | Règles B/S intégrées côté C + 25 préréglages GUI | DONE (ce commit) |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -313,8 +315,12 @@ Travail réalisé :
 
 ## ÉTAPE EN COURS — extensions (dans cet ordre)
 
-1. Règles B/S intégrées côté C (`rule.h`/`rule.c` : parser `B3/S23`, tests),
-   sélecteur de préréglages dans l'onglet Simulation.
+1. ~~Règles B/S intégrées côté C (`rule.h`/`rule.c` : parser `B3/S23`, tests),
+   sélecteur de préréglages dans l'onglet Simulation.~~ **FAIT (étape 14)** :
+   `life_bs_rule` + `life_bs_parse/format/eval/neighbours/is_life` dans
+   `src/rule.c`, chemin natif `chunk_store_step_bs(_n)` dans `src/chunks.c`,
+   tests `tests/test_rule.c`, 25 préréglages dans `gui/rule_presets.py`,
+   champ personnalisé `B.../S...` validé par le moteur C.
 2. Import/export RLE (module Python + tests, drag & drop, règle du fichier).
 3. Édition à la souris (peindre/effacer, pinceau, pause auto), undo/redo,
    sauvegarde du motif édité.
@@ -325,9 +331,10 @@ Travail réalisé :
 
 ## État final du projet
 
-Les étapes 1 à 13 sont terminées. Le projet compile sans warning, tous les
+Les étapes 1 à 14 sont terminées. Le projet compile sans warning, tous les
 tests passent, la cible de performance est atteinte sur les motifs creux
-(~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne.
+(~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne avec 20
+thèmes et 25 règles B/S prêtes à l'emploi.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;

@@ -666,7 +666,8 @@ static void step_life(chunk_store *cur, chunk_store *next)
  * neighbourhood holds at least one alive cell. Each candidate is computed
  * once; duplicates are skipped by checking `next`.
  */
-static void step_generic(chunk_store *cur, chunk_store *next, rule_fn rule)
+static void step_generic(chunk_store *cur, chunk_store *next, rule_fn rule,
+                         const life_bs_rule *bs)
 {
     store_reset(next);
     for (chunk *c = cur->active; c != NULL; c = c->next) {
@@ -723,7 +724,8 @@ static void step_generic(chunk_store *cur, chunk_store *next, rule_fn rule)
                                 wm & 1, (wm >> 1) & 1, (wm >> 2) & 1,
                                 wb & 1, (wb >> 1) & 1, (wb >> 2) & 1
                             };
-                            alive = rule(win) ? 1 : 0;
+                            alive = bs != NULL ? life_bs_eval(bs, win)
+                                               : (rule(win) ? 1 : 0);
                         }
                         if (alive) {
                             int idx = by * CHUNK_CELLS + bx;
@@ -759,11 +761,47 @@ void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule)
     }
 
     if (rule != rule_life) {
-        step_generic(cur, next, rule);
+        step_generic(cur, next, rule, NULL);
         return;
     }
 
     step_life(cur, next);
+}
+
+int life_bs_is_life(const life_bs_rule *rule)
+{
+    return rule != NULL && rule->birth == 0x08u && rule->survive == 0x0Cu;
+}
+
+void chunk_store_step_bs(chunk_store *cur, chunk_store *next,
+                         const life_bs_rule *rule)
+{
+    if (cur == NULL || next == NULL || cur == next || rule == NULL) {
+        return;
+    }
+    if (life_bs_is_life(rule)) {
+        step_life(cur, next);
+        return;
+    }
+    step_generic(cur, next, NULL, rule);
+}
+
+long chunk_store_step_bs_n(chunk_store **cur, chunk_store **next,
+                           const life_bs_rule *rule, long count)
+{
+    if (cur == NULL || next == NULL || *cur == NULL || *next == NULL ||
+        *cur == *next || rule == NULL || count < 0) {
+        return 0;
+    }
+    long done = 0;
+    while (done < count) {
+        chunk_store_step_bs(*cur, *next, rule);
+        chunk_store *tmp = *cur;
+        *cur = *next;
+        *next = tmp;
+        done++;
+    }
+    return done;
 }
 
 long chunk_store_step_n(chunk_store **cur, chunk_store **next, rule_fn rule,

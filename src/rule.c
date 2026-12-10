@@ -14,6 +14,7 @@
 
 #include "rule.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -35,6 +36,126 @@ int rule_life(int c[9])
         return (n == 2 || n == 3);  /* survival */
     }
     return (n == 3);                /* birth */
+}
+
+int life_bs_neighbours(const int c[9])
+{
+    int n = 0;
+    for (int i = 0; i < 9; i++) {
+        if (i != 4 && c[i]) {
+            n++;
+        }
+    }
+    return n;
+}
+
+int life_bs_eval(const life_bs_rule *r, const int c[9])
+{
+    if (r == NULL) {
+        return 0;
+    }
+    unsigned mask = c[4] ? r->survive : r->birth;
+    return (int)((mask >> life_bs_neighbours(c)) & 1u);
+}
+
+/* Parse one side ("3", "23", possibly empty) into a 9-bit mask. */
+static int parse_side(const char **p, unsigned *mask)
+{
+    const char *s = *p;
+    unsigned seen = 0;
+    unsigned value = 0;
+    while (*s != '\0' && *s != '/') {
+        if (*s == ' ' || *s == '\t') {
+            s++;
+            continue;
+        }
+        if (*s < '0' || *s > '8') {
+            return -1;
+        }
+        unsigned bit = 1u << (unsigned)(*s - '0');
+        if (seen & bit) {
+            return -1; /* duplicate neighbour count */
+        }
+        seen |= bit;
+        value |= bit;
+        s++;
+    }
+    *mask = value;
+    *p = s;
+    return 0;
+}
+
+int life_bs_parse(life_bs_rule *out, const char *text)
+{
+    if (out == NULL || text == NULL) {
+        return -1;
+    }
+    const char *s = text;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (*s != 'B' && *s != 'b') {
+        return -1;
+    }
+    s++;
+    unsigned birth = 0;
+    if (parse_side(&s, &birth) != 0 || *s != '/') {
+        return -1;
+    }
+    s++;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (*s != 'S' && *s != 's') {
+        return -1;
+    }
+    s++;
+    unsigned survive = 0;
+    if (parse_side(&s, &survive) != 0) {
+        return -1;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (*s != '\0') {
+        return -1;
+    }
+    out->birth = birth & 0x1FFu;
+    out->survive = survive & 0x1FFu;
+    return 0;
+}
+
+char *life_bs_format(const life_bs_rule *r, char *buf, size_t buflen)
+{
+    if (buf == NULL || buflen == 0) {
+        return buf;
+    }
+    if (r == NULL) {
+        buf[0] = '\0';
+        return buf;
+    }
+    int n = snprintf(buf, buflen, "B");
+    if (n < 0 || (size_t)n >= buflen) {
+        return buf;
+    }
+    for (int i = 0; i <= 8; i++) {
+        if (((r->birth >> i) & 1u) && (size_t)n < buflen - 1) {
+            buf[n++] = (char)('0' + i);
+        }
+    }
+    if ((size_t)n < buflen - 1) {
+        buf[n++] = '/';
+    }
+    if ((size_t)n < buflen - 1) {
+        buf[n++] = 'S';
+    }
+    for (int i = 0; i <= 8; i++) {
+        if (((r->survive >> i) & 1u) && (size_t)n < buflen - 1) {
+            buf[n++] = (char)('0' + i);
+        }
+    }
+    buf[n] = '\0';
+    return buf;
 }
 
 struct rule_module {

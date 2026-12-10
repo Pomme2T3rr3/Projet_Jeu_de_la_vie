@@ -73,9 +73,12 @@ persistant, organisé en quatre onglets :
   Mocha/Latte, Tokyo Night, Dracula, Nord, One Dark, Solarized Dark/Light,
   Monokai, Synthwave, Rose Pine, Everforest, Kanagawa, Cyberpunk, Paper, Deep
   Ocean), animations de fond/hover, grille et halo des cellules.
-- **Simulation** : règle courante, détection de cycles, timeline,
-  pause automatique à l'extinction, prise en compte de la règle des fichiers
-  RLE (les options seront câblées dans les phases suivantes).
+- **Simulation** : 25 règles B/S prêtes à l'emploi (Life, HighLife,
+  Day & Night, Seeds, Maze, Coral, Diamoeba, Replicator, etc.), champ
+  personnalisé `B.../S...` validé par le moteur C, détection de cycles,
+  timeline, pause automatique à l'extinction, prise en compte de la règle
+  des fichiers RLE (les options de timeline/cycles arrivent dans les phases
+  suivantes).
 - **Editing** : taille du pinceau pour l'édition à la souris.
 - **About** : raccourcis et version.
 
