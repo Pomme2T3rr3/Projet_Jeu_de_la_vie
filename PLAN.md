@@ -1,7 +1,7 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `e030963` ("Add pygame graphical interface over the shared C library").
+> Dernier commit : `487a5d3` ("Speed up B3/S23 step with chunk SWAR").
 > L'état git doit être propre (aucune modification non commitée) si la session
 > précédente s'est terminée correctement.
 
@@ -42,14 +42,12 @@ du PDF est explicitement levée, pygame a été choisi.
 | 6 | Parser de fichier de config (`sim_config.c`) | DONE `4a43b1b` |
 | 7 | Chargement dynamique de règles (.dll/.so) (`rule.c`) | DONE `27ced05` |
 | 8 | Interface pygame + pont ctypes (DLL C) | DONE `e030963` |
-| 9 | Perfs / SWAR si nécessaire | **EN COURS** |
-| 10 | Packaging | À FAIRE |
+| 9 | Perfs / SWAR (chemin rapide B3/S23) | DONE `487a5d3` |
+| 10 | Packaging | **EN COURS** |
 
-À la fin de l'étape 8, tout compile sans warning et les 5 suites de tests
-passent (test_chunks, test_dense, test_pattern, test_rule, test_sim_config).
-`bin/liblife.dll` est construit et exporte toute l'API (vérifié avec objdump).
-La GUI pygame a été testée (driver factice SDL et vraie fenêtre) : chargement
-config/motif, animation, pause/step/zoom/pan, `end` + sauvegarde automatique.
+À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
+passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
+la DLL ne dépend d'aucun runtime MinGW et la GUI fonctionne toujours.
 
 ## Décisions actées
 
@@ -187,57 +185,80 @@ Résumé de ce qui a été fait (ne pas refaire) :
   population 5, dump_rect=5, save OK), lancement GUI avec `SDL_VIDEODRIVER=dummy`
   et vraie fenêtre (aucune erreur, `end=20` + save a produit le fichier).
 
-## ÉTAPE EN COURS — Étape 9 : performances (cible 10^5–10^6 steps/s)
+## ÉTAPE 9 — DONE (`487a5d3`, warning fix `ce1edb9`)
 
-### 9.1 — Harnais de benchmark (d'abord MESURER)
+### Harnais de benchmark
 
-Créer `bench/bench.c` + cible Makefile (hors `all`/`test`, build manuel
-`mingw32-make bench`) :
-- Chrono : `clock_gettime(CLOCK_MONOTONIC)` (dispo avec MinGW-w64/UCRT).
-- Cas (a) petit motif (glider ou R-pentomino, ~5–100 cellules) sur 200k
-  générations ⇒ mesure des gens/s « sparse » (c'est là que la cible
-  10^5–10^6 est réaliste).
-- Cas (b) soup moyen 256×256 ou 512×512 (~30 % de densité) sur ~200
-  générations => gens/s + population ; noter que les soups de Life
-  s'éteignent/stabilisent (la vitesse augmente quand la population baisse).
-- Cas (c) tuilage périodique de blinkers (population ~constante) pour une
-  mesure stable.
-- Afficher un tableau (cas, générations, temps, gens/s, population moyenne).
-- Ne pas mettre `bench` dans `test` (durée) ; ne pas casser les tests.
+- `bench/bench.c`, cible `mingw32-make bench` (hors `all`/`test`, binaire
+  `bin/bench.exe`). Trois cas : glider 5 cellules (200k gén.), soup 256×256
+  ~30 % (200 gén.), tuilage de blinkers 128×128 (500 gén., population
+  constante). Chrono `clock_gettime(CLOCK_MONOTONIC)`.
 
-### 9.2 — Optimiser le chemin rapide B3/S23
+### Mesures (MinGW-w64 -O2, machine de dev)
 
-État actuel : Phase 1 = boucle sur chaque cellule vivante, 8 × `count_add`
-(hash + lookup dans la count map par voisin) ; Phase 2 = apply B3/S23 par
-chunk compté. Le coût dominant est le hash par cellule-voisin.
+| Cas | Avant (count map) | Après (SWAR) | Gain |
+|-----|------------------:|-------------:|-----:|
+| glider (5 cellules) | 437 786 gen/s | ~529 000 gen/s | ×1,2 |
+| soup 256×256 (~30 %) | 1 685 gen/s | ~15 800 gen/s | ×9,4 |
+| blinkers 128×128 (pop 675) | 20 641 gen/s | ~89 900 gen/s | ×4,4 |
 
-Piste principale (SWAR par chunk, remplacer le chemin rapide) :
-- Pour chaque chunk actif et ses 8 voisins, extraire les bitboards 16×16 ;
-  calculer les 8 décalages (N, S, E, O, NE, NW, SE, SW) en respectant les
-  bords entre chunks voisins (bits de bord des chunks adjacents).
-- Sommer les 8 bitboards avec additionneur carry-save (pas de compteur
-  global), puis appliquer B3/S23 par cellule (`sum==3` birth ; `sum==2` &&
-  self survival) sur les chunks du voisinage.
-- Supprimer la count map globale et ses allocations : coût mémoire constant
-  et localité cache bien meilleure.
-- Conserver le chemin générique (`step_generic`) pour les règles externes.
-- Valider avec les tests existants (parité dense soup 30 gén., glider,
-  blinker, HighLife via test_rule) : aucune régression tolérée.
+La cible 10^5–10^6 steps/s est atteinte sur les motifs creux (glider). Les
+cas denses sont limités par le travail par génération ; la soup s'éteint et
+accélère avec le temps.
 
-Pistes secondaires si besoin : éviter les `table_find` redondants en
-réutilisant les pointeurs de chunks voisins pendant le step ; simd AVX2
-seulement si le gain justifie la complexité (optionnel).
+### Algorithme SWAR (remplace l'ancienne count map)
 
-### 9.3 — Validation + commit
+- Candidats = dilatation 3×3 des chunks actifs, dédupliqués dans un **key set
+  scratch** stocké dans le store destination (`scratch_keys/used/cap/n`,
+  open addressing linéaire + tableau `used` car une clé peut valoir 0 ;
+  croissance ×2 à charge 0,5 ; réutilisé à chaque step, libéré par
+  `chunk_store_free`). `store_reset(next)` ne touche pas au scratch.
+- Pour chaque chunk cible : récupérer les 9 chunks source autour (self + 8
+  voisins) via `table_find`, construire 18 « lignes étendues » de 18 bits
+  (bit k+1 = colonne k du chunk, bits 0/17 = colonnes de bord des voisins
+  gauche/droite, rangées -1/16 depuis les voisins haut/bas + coins).
+- Par rangée cible : additionner les 8 vecteurs voisins (haut×3, milieu×2,
+  bas×3) dans un compteur bit-slicé 4 plans (`count_add_bits`), puis
+  B3/S23 bit-à-bit : `birth = c0&c1&~c2&~c3` (==3),
+  `survive = ~c0&c1&~c2&~c3&mid` (==2 & centre vivant). Rangée source
+  entièrement vide ⇒ sortie vide (early-out, décisif sur motifs creux).
+- Remplissage via `store_chunk_for` + memcpy + `active_push` : popcount par
+  rangée via `popcount16` (SWAR, **pas** `__builtin_popcount`) pour que
+  `liblife.dll` n'importe aucun runtime MinGW.
+- L'ancienne `count_map`/`count_add` est supprimée. Le chemin générique
+  `step_generic` (règles externes) est inchangé.
+- Correctness : les 6 suites passent, dont la parité dense du soup
+  (`test_step_random_soup_vs_dense`) et HighLife (`test_rule`).
 
-- `mingw32-make test` vert, zéro warning ; benchmark avant/après documenté.
-- Commit : `Speed up the B3/S23 fast path with chunk SWAR` (ou similaire).
-- Mettre à jour PLAN.md (mesures, étape 9 DONE, étape 10).
+### Notes
 
-## Étapes suivantes (après 9)
+- `-O3` testé : pas de gain (glider même plus lent), on garde `-O2`.
+- Un warning `-Wcast-function-type` dans `rule.c` (GetProcAddress → rule_fn)
+  était masqué par `2>$null` ; corrigé en passant par `void*` (`ce1edb9`).
+  Toujours vérifier les logs avec `*>` ou `2>&1` et chercher `warning:`.
 
-- **Étape 10 — packaging** : rassembler `bin/liblife.dll`, `gui/life_gui.py`,
-  un config d'exemple et un README de lancement. Facultatif (projet non rendu).
+## ÉTAPE EN COURS — Étape 10 : packaging
+
+But : rendre le projet utilisable sans contexte (projet non rendu, donc
+facultatif mais rapide).
+
+1. **`README.md`** (en français, docs uniquement) :
+   - prérequis : MinGW-w64 (WinLibs, UCRT, x64), Python 3.12 + pygame 2.x ;
+   - build : `mingw32-make all` (life.exe + liblife.dll) / `test` / `clean` /
+     `bench` ;
+   - lancement GUI : `python gui/life_gui.py -c sim.conf` depuis la racine,
+     contrôles souris/clavier ;
+   - lancement CLI : `bin/life.exe -c sim.conf` ;
+   - format de config (clés et défauts), formats sparse/dense ;
+   - architecture en bref : chunks 16×16, hash, double buffer, SWAR, règles
+     dynamiques, pont ctypes.
+2. Vérifier que `sim.conf` + `rpentomino.sparse` sont référencés dans le
+   README et fonctionnent.
+3. Validation finale : `mingw32-make clean`, `all`, `test` (logs SANS
+   `2>$null`, chercher `warning:`), `bench`, smoke GUI (`SDL_VIDEODRIVER=dummy`
+   3 s puis kill).
+4. Commit : `Add README and finalize packaging`, puis mettre à jour PLAN.md
+   (étape 10 DONE, projet terminé).
 
 ## Commandes utiles
 
@@ -289,6 +310,14 @@ seulement si le gain justifie la complexité (optionnel).
   fenêtre n'apparaît pas ; tuer le processus après quelques secondes).
 - `pygame.image.frombuffer` partage le buffer : la GUI passe `bytes(buf)`
   (copie) avant `transform.scale`, et le buffer doit rester 0/1 (palette).
+- **Ne jamais vérifier les warnings en redirigeant stderr vers `$null`** :
+  compiler avec `*>` (ou `2>&1`) et chercher `warning:`. Le warning
+  `-Wcast-function-type` de `rule.c` était ainsi passé inaperçu.
+- `bin/liblife.dll` ne doit dépendre d'AUCUNE DLL du runtime MinGW (Python
+  3.12 ne cherche pas dans le PATH) : vérifier
+  `objdump -p bin/liblife.dll | Select-String "DLL Name"` → uniquement
+  KERNEL32 + api-ms-win-crt-*. C'est pourquoi `popcount16` est en SWAR au
+  lieu de `__builtin_popcount` (qui importait `__popcountdi2` de libgcc).
 
 ## Fichiers du projet
 
@@ -299,9 +328,9 @@ seulement si le gain justifie la complexité (optionnel).
 - `tests/` : test_chunks.c, test_dense.c, test_pattern.c, test_rule.c,
   test_sim_config.c, rule_highlife.c (DLL de test)
 - `gui/` : life_gui.py (pygame + ctypes)
-- `bench/` : à créer (étape 9)
+- `bench/` : bench.c (glider, soup, blinkers)
 - `bin/` : artefacts de build (life.exe, liblife.dll, rule_highlife.dll,
-  *.o, tests)
+  bench.exe, *.o, tests)
 - `Makefile`, `AGENTS.md`, `PLAN.md`, `pdf_text.txt`, `projet-jeu-de-la-vie.pdf`
 
 ## Historique des commits
@@ -320,5 +349,10 @@ seulement si le gain justifie la complexité (optionnel).
 | 27ced05 | 7 — chargement dynamique de règles (.dll/.so) |
 | 7db256c | checkpoint PLAN.md (étape 8) |
 | e030963 | 8 — interface pygame + pont ctypes |
+| 9faa5d6 | checkpoint PLAN.md (étape 9) |
+| 24e9fb9 | ignore build artefacts et caches Python |
+| fdccde7 | exemple sim.conf + rpentomino |
+| ce1edb9 | fix warning cast-function-type (rule.c) |
+| 487a5d3 | 9 — step B3/S23 en SWAR par chunk + benchmark |
 
 Tous les tests verts, zéro warning à chaque étape.
