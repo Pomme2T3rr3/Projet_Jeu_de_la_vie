@@ -1,9 +1,10 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-10.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit : `487a5d3` ("Speed up B3/S23 step with chunk SWAR").
+> Dernier commit : `9a9bfc5` ("Add README and finalize packaging").
 > L'état git doit être propre (aucune modification non commitée) si la session
-> précédente s'est terminée correctement.
+> précédente s'est terminée correctement. **Le projet est complet (étapes
+> 1–10 DONE)** ; voir « État final du projet » pour d'éventuelles extensions.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -43,7 +44,7 @@ du PDF est explicitement levée, pygame a été choisi.
 | 7 | Chargement dynamique de règles (.dll/.so) (`rule.c`) | DONE `27ced05` |
 | 8 | Interface pygame + pont ctypes (DLL C) | DONE `e030963` |
 | 9 | Perfs / SWAR (chemin rapide B3/S23) | DONE `487a5d3` |
-| 10 | Packaging | **EN COURS** |
+| 10 | Packaging (README + validation finale) | DONE `9a9bfc5` |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -237,28 +238,29 @@ accélère avec le temps.
   était masqué par `2>$null` ; corrigé en passant par `void*` (`ce1edb9`).
   Toujours vérifier les logs avec `*>` ou `2>&1` et chercher `warning:`.
 
-## ÉTAPE EN COURS — Étape 10 : packaging
+## ÉTAPE 10 — DONE (`9a9bfc5`)
 
-But : rendre le projet utilisable sans contexte (projet non rendu, donc
-facultatif mais rapide).
+- `README.md` ajouté : prérequis, build, lancement GUI/CLI, contrôles, format
+  de config, formats de motif, architecture, tests et benchmarks.
+- Validation finale effectuée : `make clean` + `all` + `test` avec logs
+  complets (`*>`), **aucun warning**, 5 suites vertes ; `make bench` OK ;
+  GUI lancée avec driver factice (3 s) et vraie fenêtre (2 s), aucune erreur ;
+  pont ctypes re-testé (glider, save) OK.
 
-1. **`README.md`** (en français, docs uniquement) :
-   - prérequis : MinGW-w64 (WinLibs, UCRT, x64), Python 3.12 + pygame 2.x ;
-   - build : `mingw32-make all` (life.exe + liblife.dll) / `test` / `clean` /
-     `bench` ;
-   - lancement GUI : `python gui/life_gui.py -c sim.conf` depuis la racine,
-     contrôles souris/clavier ;
-   - lancement CLI : `bin/life.exe -c sim.conf` ;
-   - format de config (clés et défauts), formats sparse/dense ;
-   - architecture en bref : chunks 16×16, hash, double buffer, SWAR, règles
-     dynamiques, pont ctypes.
-2. Vérifier que `sim.conf` + `rpentomino.sparse` sont référencés dans le
-   README et fonctionnent.
-3. Validation finale : `mingw32-make clean`, `all`, `test` (logs SANS
-   `2>$null`, chercher `warning:`), `bench`, smoke GUI (`SDL_VIDEODRIVER=dummy`
-   3 s puis kill).
-4. Commit : `Add README and finalize packaging`, puis mettre à jour PLAN.md
-   (étape 10 DONE, projet terminé).
+## État final du projet
+
+Toutes les étapes prévues (1 à 10) sont terminées. Le projet compile sans
+warning, tous les tests passent, la cible de performance est atteinte sur les
+motifs creux (~5×10^5 gén./s glider) et l'interface pygame fonctionne.
+
+Extensions possibles (non requises, à faire seulement si demandé) :
+- édition de cellules à la souris dans la GUI (clic droit = toggle) ;
+- benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
+- SIMD AVX2 (complexité élevée, gain à mesurer) ;
+- support de l'édition/chargement de motifs depuis la GUI.
+
+En cas de reprise : lire `AGENTS.md` + ce fichier, lancer `make test`,
+puis choisir une extension ci-dessus OU s'arrêter (le projet est complet).
 
 ## Commandes utiles
 
@@ -354,5 +356,7 @@ facultatif mais rapide).
 | fdccde7 | exemple sim.conf + rpentomino |
 | ce1edb9 | fix warning cast-function-type (rule.c) |
 | 487a5d3 | 9 — step B3/S23 en SWAR par chunk + benchmark |
+| 974b82c | checkpoint PLAN.md (étape 10) |
+| 9a9bfc5 | 10 — README + validation finale (packaging) |
 
 Tous les tests verts, zéro warning à chaque étape.
