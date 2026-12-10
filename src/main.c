@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #include "config.h"
+#include "rule.h"
 #include "sim_config.h"
 
 static void print_usage(const char *progname)
@@ -71,10 +72,19 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    /* TODO (step 7+): load the initial pattern, run the simulation. */
+    /* Load the local rule from a dynamic library (NULL = built-in
+     * Life). TODO (step 8+): load the initial pattern, run the
+     * simulation. */
+    rule_module *rules = rule_module_open(cfg.rule);
+    if (rules == NULL) {
+        sim_config_free(&cfg);
+        return EXIT_FAILURE;
+    }
+
     printf("Simulation config '%s':\n", config_file);
     printf("  file     = %s\n", cfg.file);
     printf("  rule     = %s\n", cfg.rule ? cfg.rule : "(default Life)");
+    printf("  rule_fn  = %p\n", (void *)rule_module_get(rules));
     if (cfg.has_end) {
         printf("  end      = %lld\n", cfg.end);
     } else {
@@ -87,6 +97,7 @@ int main(int argc, char **argv)
                                ? (cfg.savetype == 0 ? "sparse" : "dense")
                                : "(default sparse)");
 
+    rule_module_close(rules);
     sim_config_free(&cfg);
     return EXIT_SUCCESS;
 }

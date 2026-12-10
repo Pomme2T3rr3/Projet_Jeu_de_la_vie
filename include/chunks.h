@@ -13,6 +13,8 @@
 
 #include <stdint.h>
 
+#include "rule.h"
+
 typedef struct chunk_store chunk_store;
 
 /* Create an empty store. Returns NULL on allocation failure. */
@@ -30,11 +32,11 @@ void chunk_store_set(chunk_store *s, int x, int y, int alive);
 /* Total number of alive cells, maintained incrementally. */
 long chunk_store_population(const chunk_store *s);
 
-/* Advance one generation: cells in `cur` are stepped with the B3/S23
- * rule and the result is written into `next` (double buffering).
- * `cur` and `next` must be two distinct stores; `next` is fully reset
- * by the call. */
-void chunk_store_step(chunk_store *cur, chunk_store *next);
+/* Advance one generation: cells in `cur` are stepped with the given rule
+ * and the result is written into `next` (double buffering). `rule` is a
+ * rule_fn; NULL selects the built-in B3/S23 Life rule. `cur` and `next`
+ * must be two distinct stores; `next` is fully reset by the call. */
+void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule);
 
 /* Number of non-empty chunks currently stored. */
 int chunk_store_active_chunks(const chunk_store *s);

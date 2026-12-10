@@ -177,7 +177,7 @@ static void test_step_still_life(void)
     chunk_store_set(cur, 0, 0, 1);
 
     for (int gen = 0; gen < 10; gen++) {
-        chunk_store_step(cur, next);
+        chunk_store_step(cur, next, NULL);
         /* Swap roles: the stepped store becomes the input of the next
          * generation (double-buffer ping-pong). */
         chunk_store *tmp = cur;
@@ -219,7 +219,7 @@ static void test_step_blinker_period2(void)
     }
 
     for (int gen = 0; gen < 8; gen++) {
-        chunk_store_step(cur, next);
+        chunk_store_step(cur, next, NULL);
         chunk_store *tmp = cur;
         cur = next;
         next = tmp;
@@ -265,7 +265,7 @@ static void test_step_glider_negative_coords(void)
     }
 
     for (int gen = 0; gen < 40; gen++) {
-        chunk_store_step(cur, next);
+        chunk_store_step(cur, next, NULL);
         chunk_store *tmp = cur;
         cur = next;
         next = tmp;
@@ -310,7 +310,7 @@ static void test_step_random_soup_vs_dense(void)
     }
 
     for (int gen = 0; gen < 30; gen++) {
-        chunk_store_step(cur, next);
+        chunk_store_step(cur, next, NULL);
         chunk_store *tmp = cur;
         cur = next;
         next = tmp;

@@ -493,9 +493,114 @@ static void store_reset(chunk_store *s)
     s->population = 0;
 }
 
-void chunk_store_step(chunk_store *cur, chunk_store *next)
+/* Extract row r (0..15) of a chunk as a 16-bit value (bit k = column k). */
+static inline uint64_t chunk_row16(const chunk *c, int r)
+{
+    return (c->words[r >> 2] >> ((r & 3) * 16)) & 0xFFFFu;
+}
+
+/*
+ * Generic rule path: evaluate the rule function cell by cell.
+ *
+ * Candidate output chunks are the 3x3 coordinate dilation of the source
+ * chunks: an output chunk can only be non-empty if its 3x3 source
+ * neighbourhood holds at least one alive cell. Each candidate is computed
+ * once; duplicates are skipped by checking `next`.
+ */
+static void step_generic(chunk_store *cur, chunk_store *next, rule_fn rule)
+{
+    store_reset(next);
+    for (chunk *c = cur->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        for (int oy = cy - 1; oy <= cy + 1; oy++) {
+            for (int ox = cx - 1; ox <= cx + 1; ox++) {
+                if (table_find(next, pack_key(ox, oy)) != NULL) {
+                    continue; /* already produced by an earlier source chunk */
+                }
+
+                /* 18 source-row strips, sy in [-1..16]. Strip bit i maps to
+                 * x = ox*16 - 1 + i: bit 0 = column 15 of the left chunk,
+                 * bits 1..16 = the middle chunk, bit 17 = column 0 of the
+                 * right chunk. The 3x3 window of cell bx is then the bits
+                 * bx, bx+1, bx+2 of the three strips (top/mid/bot row). */
+                uint64_t strips[18];
+                for (int sy = -1; sy <= 16; sy++) {
+                    int Yg = oy * CHUNK_CELLS + sy;   /* global source row */
+                    int r = mod16(Yg);                /* row inside its chunk */
+                    int ccy = floor_div16(Yg);        /* chunk row */
+                    uint64_t left15 = 0, mid16 = 0, right0 = 0;
+                    chunk *lc = table_find(cur, pack_key(ox - 1, ccy));
+                    chunk *mc = table_find(cur, pack_key(ox, ccy));
+                    chunk *rc = table_find(cur, pack_key(ox + 1, ccy));
+                    if (lc != NULL) {
+                        left15 = (chunk_row16(lc, r) >> 15) & 1u;
+                    }
+                    if (mc != NULL) {
+                        mid16 = chunk_row16(mc, r);
+                    }
+                    if (rc != NULL) {
+                        right0 = chunk_row16(rc, r) & 1u;
+                    }
+                    strips[sy + 1] = left15 | (mid16 << 1) | (right0 << 17);
+                }
+
+                uint64_t new_words[CHUNK_WORDS] = {0};
+                int new_pop = 0;
+                for (int by = 0; by < CHUNK_CELLS; by++) {
+                    uint64_t st = strips[by];
+                    uint64_t sm = strips[by + 1];
+                    uint64_t sb = strips[by + 2];
+                    for (int bx = 0; bx < CHUNK_CELLS; bx++) {
+                        int wt = (int)((st >> bx) & 7u);
+                        int wm = (int)((sm >> bx) & 7u);
+                        int wb = (int)((sb >> bx) & 7u);
+                        int alive;
+                        if ((wt | wm | wb) == 0) {
+                            alive = 0; /* all-dead window: enforce dead center */
+                        } else {
+                            int win[9] = {
+                                wt & 1, (wt >> 1) & 1, (wt >> 2) & 1,
+                                wm & 1, (wm >> 1) & 1, (wm >> 2) & 1,
+                                wb & 1, (wb >> 1) & 1, (wb >> 2) & 1
+                            };
+                            alive = rule(win) ? 1 : 0;
+                        }
+                        if (alive) {
+                            int idx = by * CHUNK_CELLS + bx;
+                            new_words[idx >> 6] |= (uint64_t)1 << (idx & 63);
+                            new_pop++;
+                        }
+                    }
+                }
+                if (new_pop == 0) {
+                    continue;
+                }
+
+                chunk *dst = store_chunk_for(next, ox, oy);
+                if (dst == NULL) {
+                    continue; /* out of memory: cells stay dead */
+                }
+                memcpy(dst->words, new_words, sizeof(new_words));
+                dst->popcount = new_pop;
+                next->population += new_pop;
+                active_push(next, dst);
+            }
+        }
+    }
+}
+
+void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule)
 {
     if (cur == NULL || next == NULL || cur == next) {
+        return;
+    }
+    if (rule == NULL) {
+        rule = rule_life;
+    }
+
+    if (rule != rule_life) {
+        step_generic(cur, next, rule);
         return;
     }
 
