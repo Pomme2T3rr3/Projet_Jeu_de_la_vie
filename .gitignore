@@ -50,3 +50,10 @@ modules.order
 Module.symvers
 Mkfile.old
 dkms.conf
+
+# Project build artefacts
+bin/
+
+# Python
+__pycache__/
+*.pyc
