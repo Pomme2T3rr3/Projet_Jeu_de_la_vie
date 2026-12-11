@@ -15,7 +15,10 @@ Controls:
     R                       reset the current pattern
     M                       toggle MAX simulation speed
     +/-                     double / halve the target speed
-    arrows or drag          pan
+    left / right drag       paint / erase cells (auto-pauses)
+    middle or Shift+drag    pan the view (arrows also pan)
+    Ctrl+Z / Ctrl+Y         undo / redo the last edit strokes
+    Ctrl+S                  save the edited pattern
     wheel                   zoom around the cursor
     F / Home                fit the current pattern on screen
     Esc                     quit
@@ -431,6 +434,16 @@ class App:
         self.drag_pos = (0, 0)
         self.hover_pos = (0, 0)
 
+        # Mouse editing: one stroke updates the live store and records the
+        # previous value of every touched cell for undo/redo.
+        self._editing = False
+        self._edit_last = None
+        self._edit_value = 1
+        self._edit_old = {}
+        self.undo_stack = []
+        self.redo_stack = []
+        self._cursor_kind = None
+
         self.scroll = 0.0
         self.scroll_content = 0.0
         self.scroll_view = 0.0
@@ -450,7 +463,6 @@ class App:
         self._buf_size = 0
         self._gradient = None
         self._gradient_size = None
-        self._cursor_hand = False
 
         # Settings dialog and animation state.
         self.settings_open = False
@@ -750,32 +762,154 @@ class App:
             return
         self.done = True
         self.running = False
-        if not self.save_path:
-            return
-        if self.save_path.lower().endswith(".rle"):
-            self.save_rle_pattern()
-            return
-        save = (self.lib.pattern_save_dense if self.save_dense
-                else self.lib.pattern_save_sparse)
-        rc = save(os.fsencode(self.save_path), self.cur)
-        self.toast("Saved to %s" % self.save_path if rc == 0
-                   else "SAVE FAILED: %s" % self.save_path, 5)
+        if self.save_path:
+            self.save_current(self.save_path)
 
-    def save_rle_pattern(self):
+    def save_current(self, path=None):
+        """Write the live store (sparse/dense or RLE); return True on success.
+
+        Without a configured save path (Ctrl+S), the pattern is written to
+        ``edited.sparse`` at the project root so editing is never a dead end.
+        """
+        if not self.cur:
+            return False
+        path = path or self.save_path or os.path.join(self.root,
+                                                      "edited.sparse")
+        try:
+            if path.lower().endswith(".rle"):
+                ok = self.save_rle_pattern(path)
+            else:
+                dense = (self.save_dense and self.save_path and
+                         path == self.save_path)
+                save = (self.lib.pattern_save_dense if dense
+                        else self.lib.pattern_save_sparse)
+                ok = save(os.fsencode(path), self.cur) == 0
+        except (OSError, ValueError) as exc:
+            self.toast("SAVE FAILED: %s (%s)" % (path, exc), 5)
+            return False
+        self.toast("Saved to %s" % path if ok
+                   else "SAVE FAILED: %s" % path, 5)
+        return ok
+
+    def save_rle_pattern(self, path):
         """Export the live store to RLE (Python-side, no C config change)."""
         cells = []
         self.lib.chunk_store_for_each(
             self.cur,
             FOREACH_CB(lambda x, y, _ctx: cells.append((x, y))), None)
         rule = self.rule_spec if self.bs_rule is not None else None
-        try:
-            rle_format.save_rle(
-                self.save_path, cells, rule=rule,
-                comments=["Exported by Game of Life GUI"])
-        except (OSError, ValueError) as exc:
-            self.toast("SAVE FAILED: %s (%s)" % (self.save_path, exc), 5)
+        rle_format.save_rle(path, cells, rule=rule,
+                            comments=["Exported by Game of Life GUI"])
+        return True
+
+    # -- mouse editing --------------------------------------------------
+
+    def cell_at(self, pos):
+        """World cell under a screen position, or None outside the canvas."""
+        rect = self.rects.get("canvas")
+        if rect is None or not rect.collidepoint(pos):
+            return None
+        return (math.floor(self.cam_x + (pos[0] - rect.x) / self.zoom),
+                math.floor(self.cam_y + (pos[1] - rect.y) / self.zoom))
+
+    def brush_size(self):
+        return max(1, int(self.settings.get("brush", 1)))
+
+    def begin_edit(self, pos, alive):
+        """Start a paint (alive=1) or erase (alive=0) stroke."""
+        if not self.cur:
             return
-        self.toast("Saved to %s" % self.save_path, 5)
+        self._editing = True
+        self._edit_value = 1 if alive else 0
+        self._edit_old = {}
+        self._edit_last = self.cell_at(pos)
+        if self._edit_last is not None:
+            self.paint_brush(self._edit_last[0], self._edit_last[1],
+                             self._edit_value)
+        # Editing is deliberate: stop the simulation and reset the cycle
+        # bookkeeping so the edited state is not mistaken for the old one.
+        self.running = False
+        self.done = False
+        self.extinct_reported = False
+        self.redo_stack.clear()
+
+    def paint_brush(self, cx, cy, alive):
+        """Set a square brush footprint, recording old values once."""
+        if not self.cur:
+            return
+        size = self.brush_size()
+        ox = cx - (size - 1) // 2
+        oy = cy - (size - 1) // 2
+        for y in range(oy, oy + size):
+            for x in range(ox, ox + size):
+                key = (x, y)
+                if key in self._edit_old:
+                    continue
+                old = self.lib.chunk_store_get(self.cur, x, y)
+                if old == alive:
+                    continue
+                self.lib.chunk_store_set(self.cur, x, y, alive)
+                self._edit_old[key] = old
+
+    def paint_line(self, start, end, alive):
+        """Paint a Bresenham line so fast drags leave no gaps."""
+        x0, y0 = start
+        x1, y1 = end
+        dx = abs(x1 - x0)
+        dy = -abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx + dy
+        while True:
+            self.paint_brush(x0, y0, alive)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 >= dy:
+                err += dy
+                x0 += sx
+            if e2 <= dx:
+                err += dx
+                y0 += sy
+
+    def end_edit(self):
+        """Finish a stroke and push it onto the undo stack."""
+        self._editing = False
+        self._edit_last = None
+        if self._edit_old:
+            new = self._edit_value
+            edits = {key: (old, new)
+                     for key, old in self._edit_old.items()}
+            self.undo_stack.append(edits)
+            if len(self.undo_stack) > 100:
+                del self.undo_stack[0]
+        self._edit_old = {}
+
+    def undo_edit(self):
+        if not self.undo_stack or not self.cur:
+            self.toast("Nothing to undo", 1.5)
+            return
+        edits = self.undo_stack.pop()
+        for (x, y), (old, _new) in edits.items():
+            self.lib.chunk_store_set(self.cur, x, y, old)
+        self.redo_stack.append(edits)
+        self.running = False
+        self.done = False
+        self.toast("Undo - %d cells" % len(edits), 1.6)
+
+    def redo_edit(self):
+        if not self.redo_stack or not self.cur:
+            self.toast("Nothing to redo", 1.5)
+            return
+        edits = self.redo_stack.pop()
+        for (x, y), (_old, new) in edits.items():
+            self.lib.chunk_store_set(self.cur, x, y, new)
+        self.undo_stack.append(edits)
+        if len(self.undo_stack) > 100:
+            del self.undo_stack[0]
+        self.running = False
+        self.done = False
+        self.toast("Redo - %d cells" % len(edits), 1.6)
 
     # -- view -----------------------------------------------------------
 
@@ -1198,7 +1332,8 @@ class App:
                 ty += 40
         elif tab == "Editing":
             brushes = (1, 2, 4, 8)
-            content_h = 96 + 120
+            actions = (("Undo", "undo"), ("Redo", "redo"))
+            content_h = 96 + 120 + 48
             self.settings_scroll = clamp(
                 self.settings_scroll, 0, max(0, content_h - content.h))
             ty = content.y + 36 - self.settings_scroll
@@ -1206,6 +1341,12 @@ class App:
                 r = pygame.Rect(content.x + index * 56, ty, 48, 32)
                 self.settings_hits.append({"rect": r, "kind": "brush",
                                            "value": size})
+            ty += 48
+            for index, (_label, action) in enumerate(actions):
+                r = pygame.Rect(content.x + index * 96, ty, 88, 32)
+                self.settings_hits.append({"rect": r,
+                                           "kind": "edit_action",
+                                           "value": action})
             self.settings_scroll_max = max(0, content_h - content.h)
         else:
             self.settings_scroll_max = 0
@@ -1226,10 +1367,20 @@ class App:
             if not hand:
                 hand = any(r.collidepoint(self.hover_pos)
                            for r, _e in self.pattern_rows)
-        if hand != self._cursor_hand:
-            self._cursor_hand = hand
-            pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hand
-                                    else pygame.SYSTEM_CURSOR_ARROW)
+        canvas = self.rects.get("canvas")
+        if hand:
+            kind = pygame.SYSTEM_CURSOR_HAND
+        elif not self.settings_open and canvas is not None and \
+                canvas.collidepoint(self.hover_pos):
+            kind = pygame.SYSTEM_CURSOR_CROSSHAIR
+        else:
+            kind = pygame.SYSTEM_CURSOR_ARROW
+        if kind != self._cursor_kind:
+            self._cursor_kind = kind
+            try:
+                pygame.mouse.set_cursor(kind)
+            except pygame.error:
+                pass  # headless/dummy drivers have no system cursor
 
     # -- events ---------------------------------------------------------
 
@@ -1254,6 +1405,18 @@ class App:
                 continue
             if event.type == pygame.MOUSEMOTION:
                 self.hover_pos = event.pos
+                if self._editing:
+                    cell = self.cell_at(event.pos)
+                    if cell is not None:
+                        if self._edit_last is None:
+                            self.paint_brush(cell[0], cell[1],
+                                             self._edit_value)
+                        else:
+                            self.paint_line(self._edit_last, cell,
+                                            self._edit_value)
+                        self._edit_last = cell
+                    else:
+                        self._edit_last = None
                 if self.dragging:
                     dx = event.pos[0] - self.drag_pos[0]
                     dy = event.pos[1] - self.drag_pos[1]
@@ -1271,14 +1434,26 @@ class App:
                 if self.settings_open:
                     self.on_settings_click(event.pos)
                     continue
+                on_canvas = self.rects["canvas"].collidepoint(event.pos)
+                shift = bool(pygame.key.get_mods() & pygame.KMOD_SHIFT)
+                if on_canvas and (event.button == 2 or
+                                  (event.button == 1 and shift)):
+                    # Middle drag (or Shift+left) pans the view.
+                    self.dragging = True
+                    self.drag_pos = event.pos
+                    continue
                 if event.button == 1:
                     if self.on_click(event.pos):
                         continue
-                    if self.rects["canvas"].collidepoint(event.pos):
-                        self.dragging = True
-                        self.drag_pos = event.pos
+                    if on_canvas:
+                        self.begin_edit(event.pos, 1)
+                    continue
+                if event.button == 3 and on_canvas:
+                    self.begin_edit(event.pos, 0)
                 continue
             if event.type == pygame.MOUSEBUTTONUP:
+                if self._editing and event.button in (1, 3):
+                    self.end_edit()
                 self.dragging = False
                 self.speed_drag = False
                 continue
@@ -1313,6 +1488,20 @@ class App:
                 self.settings_scroll = 0.0
                 self.layout()
             return True
+        mods = getattr(event, "mod", 0) or pygame.key.get_mods()
+        if mods & pygame.KMOD_CTRL:
+            if key == pygame.K_z:
+                if mods & pygame.KMOD_SHIFT:
+                    self.redo_edit()
+                else:
+                    self.undo_edit()
+                return True
+            if key == pygame.K_y:
+                self.redo_edit()
+                return True
+            if key == pygame.K_s:
+                self.save_current()
+                return True
         if key == pygame.K_ESCAPE:
             return False
         if key == pygame.K_F1:
@@ -1414,6 +1603,12 @@ class App:
                     self.settings["brush"] = int(value)
                     self.save_settings()
                     self.layout()
+            elif kind == "edit_action":
+                if self.settings_content.colliderect(rect):
+                    if value == "undo":
+                        self.undo_edit()
+                    else:
+                        self.redo_edit()
             elif kind == "sim_row":
                 if self.settings_content.colliderect(rect):
                     self.toggle_setting(value)
@@ -1535,9 +1730,9 @@ class App:
         self.draw_sidebar()
         self.draw_canvas()
         self.draw_bottom()
-        self.draw_toast()
         if self.settings_open:
             self.draw_settings()
+        self.draw_toast()
         self.draw_theme_fade()
         pygame.display.flip()
         self.frame_count += 1
@@ -1774,7 +1969,26 @@ class App:
 
         if zoom >= 5.0 and self.settings.get("show_grid", True):
             self.draw_grid(rect, x0, y0, w, h)
+        if not self.settings_open:
+            self.draw_brush_preview(rect)
         self.screen.set_clip(old_clip)
+
+    def draw_brush_preview(self, rect):
+        """Outline the brush footprint under the cursor."""
+        cell = self.cell_at(self.hover_pos)
+        if cell is None or not self.cur:
+            return
+        size = self.brush_size()
+        x0 = cell[0] - (size - 1) // 2
+        y0 = cell[1] - (size - 1) // 2
+        sx = rect.x + (x0 - self.cam_x) * self.zoom
+        sy = rect.y + (y0 - self.cam_y) * self.zoom
+        side = max(2.0, size * self.zoom)
+        box = pygame.Rect(round(sx), round(sy), round(side), round(side))
+        if not rect.colliderect(box):
+            return
+        pygame.draw.rect(self.screen, C.accent, box, width=1,
+                         border_radius=2)
 
     def draw_cell_glow(self, surf, scaled, pos, rect):
         """Soft halo around living cells, composited additively."""
@@ -2160,30 +2374,43 @@ class App:
     def draw_settings_editing(self):
         content = self.settings_content
         f = self.fonts
+        scroll = self.settings_scroll
         self.text(f["tiny"], "BRUSH SIZE", C.faint,
-                  (content.x, content.y + 10))
+                  (content.x, content.y + 10 - scroll))
         for hit in self.settings_hits:
-            if hit["kind"] != "brush":
-                continue
-            rect = hit["rect"]
-            active = int(hit["value"]) == int(self.settings.get("brush", 1))
-            hover = rect.collidepoint(self.hover_pos)
-            if active:
-                fill = C.accent_dim
-                border = C.accent
-            else:
-                fill = C.hover if hover else C.panel2
-                border = C.border
-            pygame.draw.rect(self.screen, fill, rect, border_radius=8)
-            pygame.draw.rect(self.screen, border, rect, width=1,
-                             border_radius=8)
-            self.text(f["body_b"], "%d" % int(hit["value"]),
-                      C.accent if active else C.text, rect.center, "center")
-        y = content.y + 88
+            if hit["kind"] == "brush":
+                rect = hit["rect"]
+                active = (int(hit["value"]) ==
+                          int(self.settings.get("brush", 1)))
+                hover = rect.collidepoint(self.hover_pos)
+                if active:
+                    fill = C.accent_dim
+                    border = C.accent
+                else:
+                    fill = C.hover if hover else C.panel2
+                    border = C.border
+                pygame.draw.rect(self.screen, fill, rect, border_radius=8)
+                pygame.draw.rect(self.screen, border, rect, width=1,
+                                 border_radius=8)
+                self.text(f["body_b"], "%d" % int(hit["value"]),
+                          C.accent if active else C.text, rect.center,
+                          "center")
+            elif hit["kind"] == "edit_action":
+                rect = hit["rect"]
+                hover = rect.collidepoint(self.hover_pos)
+                pygame.draw.rect(self.screen,
+                                 C.hover if hover else C.panel2, rect,
+                                 border_radius=8)
+                pygame.draw.rect(self.screen, C.border, rect, width=1,
+                                 border_radius=8)
+                label = "Undo" if hit["value"] == "undo" else "Redo"
+                self.text(f["body_b"], label, C.text, rect.center, "center")
+        y = content.y + 140 - scroll
         lines = [
-            "Brush size is saved and used by the painting tools.",
-            "Painting, erasing and undo arrive with the editing update.",
-            "Use Reset (R) to reload the original catalogue pattern.",
+            "Left drag paints, right drag erases.",
+            "Middle drag or Shift+drag pans the view.",
+            "Ctrl+Z / Ctrl+Y undo and redo. Ctrl+S saves the pattern.",
+            "Reset (R) reloads the original catalogue pattern.",
         ]
         for line in lines:
             self.text(f["small"], line, C.muted, (content.x, y))
@@ -2207,14 +2434,22 @@ class App:
              f["small"], 0),
             ("+ / -                    change speed", C.text,
              f["small"], 0),
-            ("Wheel / drag             zoom and pan", C.text,
+            ("Wheel                    zoom at the cursor", C.text,
+             f["small"], 0),
+            ("Left / right drag       paint / erase cells", C.text,
+             f["small"], 0),
+            ("Middle or Shift+drag    pan the view", C.text,
+             f["small"], 0),
+            ("Ctrl+Z / Ctrl+Y         undo / redo", C.text,
+             f["small"], 0),
+            ("Ctrl+S                  save the pattern", C.text,
              f["small"], 0),
             ("F                        fit the pattern", C.text,
              f["small"], 0),
             ("Esc                      close settings / quit", C.text,
              f["small"], 0),
             ("", C.muted, f["small"], 0),
-            ("%d colour themes - animations - editable grid" %
+            ("%d colour themes - animations - painting - undo history" %
              len(ui_themes.THEMES), C.accent, f["small"], 0),
         ]
         y = content.y + 6
