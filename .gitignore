@@ -66,6 +66,7 @@ recordings/
 
 # Course subject: private, never publish
 projet-jeu-de-la-vie.pdf
+pdf_text.txt
 
 # PyInstaller bundle
 build/
