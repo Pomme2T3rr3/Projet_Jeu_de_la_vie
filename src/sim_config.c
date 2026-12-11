@@ -82,10 +82,12 @@ static int parse_u64(const char *s, unsigned long long *out)
 
 static char *dup_trimmed(const char *s)
 {
-    char *copy = strdup(s);
+    size_t len = strlen(s);
+    char *copy = malloc(len + 1);
     if (copy == NULL) {
         return NULL;
     }
+    memcpy(copy, s, len + 1);
     trim(copy);
     return copy;
 }
