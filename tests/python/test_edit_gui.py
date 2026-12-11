@@ -208,6 +208,40 @@ class EditGuiTests(unittest.TestCase):
         key(pygame.K_y, pygame.KMOD_CTRL)
         self.assertEqual(self.alive(7, 7), 1)
 
+    def test_clear_grid_undo_redo(self):
+        app = self.app
+        app.begin_edit(self.screen_pos(2, 2), 1)
+        app.end_edit()
+        app.begin_edit(self.screen_pos(4, 4), 1)
+        app.end_edit()
+        self.assertEqual(self.population(), 2)
+
+        app.generation = 42
+        app.clear_grid()
+        self.assertEqual(self.population(), 0)
+        self.assertEqual(app.generation, 0)
+        self.assertEqual(len(app.undo_stack), 3)  # two strokes + the clear
+
+        app.undo_edit()
+        self.assertEqual(self.population(), 2)
+        app.redo_edit()
+        self.assertEqual(self.population(), 0)
+
+    def test_clear_key_and_max_speed_off_on_paint(self):
+        app = self.app
+        app.max_mode = True
+        app.max_batch = 500_000
+        app.begin_edit(self.screen_pos(1, 1), 1)
+        app.end_edit()
+        self.assertFalse(app.max_mode)
+        self.assertEqual(app.max_batch, 100)
+
+        pygame.event.post(pygame.event.Event(
+            pygame.KEYDOWN, {"key": pygame.K_c, "mod": 0, "unicode": "c"}))
+        app.handle_events()
+        self.assertEqual(self.population(), 0)
+        self.assertFalse(app.running)
+
     def test_editing_tab_renders_and_undo_button(self):
         app = self.app
         app.begin_edit(self.screen_pos(8, 8), 1)

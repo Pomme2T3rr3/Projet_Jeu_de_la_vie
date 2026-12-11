@@ -19,6 +19,7 @@ Controls:
     middle or Shift+drag    pan the view (arrows also pan)
     Ctrl+Z / Ctrl+Y         undo / redo the last edit strokes
     Ctrl+S                  save the edited pattern
+    C                       clear the grid (Ctrl+Z restores it)
     wheel                   zoom around the cursor
     F / Home                fit the current pattern on screen
     Esc                     quit
@@ -832,6 +833,14 @@ class App:
         self.done = False
         self.extinct_reported = False
         self.redo_stack.clear()
+        # In MAX mode one frame advances hundreds of generations, so a small
+        # drawing would die before the user could see it. Painting implies
+        # watching the result: fall back to the configured speed.
+        if self.max_mode:
+            self.max_mode = False
+            self.max_batch = 100
+            self.measured_rate = 0.0
+            self.toast("Max speed off while editing", 2.2)
 
     def paint_brush(self, cx, cy, alive):
         """Set a square brush footprint, recording old values once."""
@@ -910,6 +919,31 @@ class App:
         self.running = False
         self.done = False
         self.toast("Redo - %d cells" % len(edits), 1.6)
+
+    def clear_grid(self):
+        """Remove every live cell (Ctrl+Z restores the cleared cells)."""
+        if not self.cur:
+            return
+        cells = []
+        self.lib.chunk_store_for_each(
+            self.cur, FOREACH_CB(lambda x, y, _ctx: cells.append((x, y))),
+            None)
+        if not cells:
+            self.running = False
+            self.toast("Grid is already empty", 1.8)
+            return
+        for x, y in cells:
+            self.lib.chunk_store_set(self.cur, x, y, 0)
+        self.undo_stack.append({cell: (1, 0) for cell in cells})
+        if len(self.undo_stack) > 100:
+            del self.undo_stack[0]
+        self.redo_stack.clear()
+        self.generation = 0
+        self.done = False
+        self.running = False
+        self.extinct_reported = False
+        self.accumulator = 0.0
+        self.toast("Grid cleared - Ctrl+Z restores %d cells" % len(cells), 3)
 
     # -- view -----------------------------------------------------------
 
@@ -1332,8 +1366,8 @@ class App:
                 ty += 40
         elif tab == "Editing":
             brushes = (1, 2, 4, 8)
-            actions = (("Undo", "undo"), ("Redo", "redo"))
-            content_h = 96 + 120 + 48
+            actions = (("Undo", "undo"), ("Redo", "redo"), ("Clear", "clear"))
+            content_h = 96 + 160 + 48
             self.settings_scroll = clamp(
                 self.settings_scroll, 0, max(0, content_h - content.h))
             ty = content.y + 36 - self.settings_scroll
@@ -1512,6 +1546,8 @@ class App:
             self.do_action("step")
         elif key == pygame.K_r:
             self.do_action("reset")
+        elif key == pygame.K_c:
+            self.do_action("clear")
         elif key == pygame.K_m:
             self.do_action("speed_max")
         elif key == pygame.K_f or key == pygame.K_HOME:
@@ -1607,8 +1643,10 @@ class App:
                 if self.settings_content.colliderect(rect):
                     if value == "undo":
                         self.undo_edit()
-                    else:
+                    elif value == "redo":
                         self.redo_edit()
+                    else:
+                        self.clear_grid()
             elif kind == "sim_row":
                 if self.settings_content.colliderect(rect):
                     self.toggle_setting(value)
@@ -1640,6 +1678,8 @@ class App:
             self.advance(1)
         elif action == "reset":
             self.reset_pattern(keep_running=False)
+        elif action == "clear":
+            self.clear_grid()
         elif action == "speed_down":
             self.change_speed(0.5)
         elif action == "speed_up":
@@ -2403,14 +2443,17 @@ class App:
                                  border_radius=8)
                 pygame.draw.rect(self.screen, C.border, rect, width=1,
                                  border_radius=8)
-                label = "Undo" if hit["value"] == "undo" else "Redo"
+                label = {"undo": "Undo", "redo": "Redo",
+                         "clear": "Clear"}[hit["value"]]
                 self.text(f["body_b"], label, C.text, rect.center, "center")
         y = content.y + 140 - scroll
         lines = [
             "Left drag paints, right drag erases.",
             "Middle drag or Shift+drag pans the view.",
             "Ctrl+Z / Ctrl+Y undo and redo. Ctrl+S saves the pattern.",
-            "Reset (R) reloads the original catalogue pattern.",
+            "Clear (C) empties the grid; Ctrl+Z restores it.",
+            "B3/S23 kills isolated cells: brush-1 strokes often die",
+            "within 1-3 generations. Use brush 2+ for stable shapes.",
         ]
         for line in lines:
             self.text(f["small"], line, C.muted, (content.x, y))
@@ -2443,6 +2486,8 @@ class App:
             ("Ctrl+Z / Ctrl+Y         undo / redo", C.text,
              f["small"], 0),
             ("Ctrl+S                  save the pattern", C.text,
+             f["small"], 0),
+            ("C                        clear the grid", C.text,
              f["small"], 0),
             ("F                        fit the pattern", C.text,
              f["small"], 0),

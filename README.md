@@ -65,6 +65,7 @@ défilante regroupant les motifs par catégorie.
 | bouton milieu / `Maj`+glisser / flèches | déplacement de la vue |
 | `Ctrl+Z` / `Ctrl+Y` | annuler / refaire un trait |
 | `Ctrl+S` | sauvegarde le motif édité |
+| `C` | vide la grille (`Ctrl+Z` la restaure) |
 | glisser-déposer | charge un fichier `.rle` ou `.sparse` |
 | `F1` / engrenage | ouvre les réglages |
 | Échap | quitter (ou fermer les réglages) |
@@ -84,8 +85,9 @@ persistant, organisé en quatre onglets :
   timeline, pause automatique à l'extinction, prise en compte de la règle
   des fichiers RLE (les options de timeline/cycles arrivent dans les phases
   suivantes).
-- **Editing** : pinceau (1, 2, 4 ou 8 cellules), boutons Undo/Redo et
-  rappel des raccourcis de peinture.
+- **Editing** : pinceau (1, 2, 4 ou 8 cellules), boutons Undo/Redo/Clear et
+  rappel des raccourcis de peinture, avec un avertissement sur les traits
+  fins (B3/S23 tue les cellules isolées).
 - **About** : raccourcis et version.
 
 Les changements sont appliqués immédiatement et enregistrés dans
@@ -160,6 +162,17 @@ Chaque trait est annulable : `Ctrl+Z` défait jusqu'à 100 traits et
 `save=` de la config, ou vers `edited.sparse` à la racine du projet à
 défaut ; une extension `.rle` déclenche l'export RLE. `R` recharge le
 motif d'origine du catalogue (les éditions non sauvegardées sont perdues).
+`C` vide entièrement la grille pour dessiner depuis zéro ; le vidage est
+lui-même annulable avec `Ctrl+Z`.
+
+Attention : le dessin est la grille de départ, il évolue donc selon la règle
+courante dès la reprise. En `B3/S23`, une cellule isolée meurt à la
+génération suivante et un trait d'une cellule de large disparaît en 1 à 3
+générations — à 19 gén./s c'est perçu comme instantané. Pour un dessin qui
+survit, utilisez un pinceau plus épais (2, 4 ou 8) ou des formes pleines, et
+avancez pas à pas avec `S` pour observer les premières générations. Le mode
+`MAX` est automatiquement désactivé dès que vous peignez, sinon une seule
+image avalerait des centaines de générations.
 
 Options de développement : `--speed N` (débit initial), `--max` (démarrage en
 mode `MAX`), `--frames N` (quitte après N images) et `--screenshot f.png`

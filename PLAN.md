@@ -401,17 +401,37 @@ reste strictement `sparse|dense` côté C, donc l'export RLE est 100 % Python).
   au-dessus du modal.
 - **Robustesse headless** : `pygame.mouse.set_cursor` est protégé contre
   `pygame.error` (le driver dummy n'a pas de curseur système).
-- **Tests** : `tests/python/test_edit_gui.py` (8 cas) — conversion
+- **Tests** : `tests/python/test_edit_gui.py` (10 cas) — conversion
   écran→cellule, peinture/effacement, pinceau 2×2, interpolation, events
-  souris (peindre/effacer/pan), raccourcis Ctrl, sauvegarde sparse/RLE,
-  rendu et bouton Undo de l'onglet Editing. Total Python : 32 tests verts ;
-  `mingw32-make test` vert, zéro warning.
+  souris (peindre/effacer/pan), raccourcis Ctrl, vidage/undo/redo de la
+  grille, sauvegarde sparse/RLE, rendu et bouton Undo de l'onglet Editing.
+  Total Python : 34 tests verts ; `mingw32-make test` vert, zéro warning.
 
 ### Note d'ergonomie
 
 Le pan au clic gauche a été remplacé par la peinture. Pour déplacer la vue :
 bouton milieu, `Maj`+glisser, ou flèches. C'est documenté dans le README,
 l'onglet About et l'aide de l'onglet Editing.
+
+### Correctif « le dessin disparaît »
+
+Constat après reproduction : l'édition n'est pas perdue au moment de la
+reprise, c'est **B3/S23 qui tue le dessin**. Un trait de 1 cellule de large
+n'a pas 2–3 voisins : un contour fin meurt en 3 générations, un bloc plein
+4×4 en 4, un 8×8 en 6. À 19 gén./s (vitesse de la dernière session), cela
+fait 0,15–0,3 s, d'où l'impression d'effacement instantané. En mode `MAX`,
+la première image après reprise avançait déjà 100 générations : le dessin
+disparaissait avant tout rendu.
+
+Correctifs livrés :
+
+- peindre coupe automatiquement le mode `MAX` (toast explicite) et remet
+  `max_batch = 100`, pour revoir l'évolution à la vitesse configurée ;
+- action **Clear** (`C`, bouton dans l'onglet Editing) pour vider la grille
+  et dessiner depuis zéro, annulable avec `Ctrl+Z` (une seule entrée
+  d'undo pour tout le vidage) ;
+- avertissement dans l'onglet Editing + README sur les traits fins et
+  conseil d'utiliser un pinceau 2+ ou de progresser avec `S`.
 
 ## État final du projet
 
