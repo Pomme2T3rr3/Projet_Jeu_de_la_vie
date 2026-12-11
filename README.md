@@ -31,6 +31,7 @@ make all             # Linux / macOS : bin/life + bin/liblife.{so,dylib}
 |---|---|
 | `make` / `mingw32-make` | CLI + bibliothèque partagée pour la GUI |
 | `make test` | compile et lance toutes les suites de tests C |
+| `make test_san` | tests C sous ASan/UBSan (Linux/macOS, arbre `bin/san`) |
 | `make py_test PYTHON=python` | tests Python headless |
 | `make bench` | harnais de performance (facultatif) |
 | `make clean` | supprime les artefacts de `bin/` |
@@ -42,7 +43,9 @@ compile les sources en `-fPIC` pour la bibliothèque partagée POSIX et
 utilise `-Wl,--export-all-symbols` sous MinGW.
 
 La CI GitHub Actions (`.github/workflows/ci.yml`) compile et lance les
-suites C et Python sur Ubuntu et Windows à chaque push et pull request.
+suites C et Python sur Ubuntu et Windows à chaque push et pull request,
+plus une tâche Ubuntu dédiée à ASan/UBSan (fuites mémoire et
+comportements indéfinis).
 
 ## Lancement
 

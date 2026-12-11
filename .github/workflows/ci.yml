@@ -5,6 +5,18 @@ on:
   pull_request:
 
 jobs:
+  sanitize:
+    name: sanitizers (Linux)
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run C tests with ASan/UBSan
+        run: make test_san
+
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

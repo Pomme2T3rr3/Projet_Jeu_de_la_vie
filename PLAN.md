@@ -1,10 +1,10 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-11 (soir).** Lire ce fichier EN PREMIER pour
-> reprendre. Dernier commit : enregistreur GIF (étape 18), suivi de la
-> portabilité POSIX + CI (étape 19). **Les étapes 1–19 sont DONE** ; les
-> prochaines extensions possibles sont le packaging PyInstaller et
-> ASan/UBSan en CI (voir « ÉTAPE EN COURS »). L'état git doit être propre.
+> reprendre. Derniers commits : enregistreur GIF (étape 18), portabilité
+> POSIX + CI (étape 19), ASan/UBSan (étape 20). **Les étapes 1–20 sont
+> DONE** ; la seule extension restante est le packaging PyInstaller
+> (optionnel). L'état git doit être propre.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -334,7 +334,8 @@ Travail réalisé :
    voir le résumé ci-dessous.
 6. ~~CI GitHub Actions, chargement `.so` Linux.~~ **FAIT (étape 19)** :
    voir le résumé ci-dessous.
-7. **Packaging PyInstaller, ASan/UBSan (PROCHAINE ÉTAPE, optionnelle).**
+7. ~~ASan/UBSan en CI.~~ **FAIT (étape 20)** : voir le résumé ci-dessous.
+8. **Packaging PyInstaller (PROCHAINE ÉTAPE, optionnelle).**
 
 ## ÉTAPE 15 — DONE (`4da5da2`)
 
@@ -567,19 +568,51 @@ Portabilité POSIX, chargement `.so`/`.dylib` et CI GitHub Actions.
   `-ldl` et boucle `for` corrects.
 - La CI elle-même ne peut être exécutée que sur GitHub (pas de runner local).
 
+## ÉTAPE 20 — DONE
+
+ASan/UBSan (fuites mémoire et comportements indéfinis) en local et en CI.
+
+### Makefile
+
+- Cible `make test_san` : reconstruit les tests C dans un arbre séparé
+  `bin/san/` avec `-O1 -g -fsanitize=address,undefined
+  -fno-omit-frame-pointer` et link `-fsanitize=address,undefined`, sans
+  toucher aux artefacts normaux.
+- Les cibles partagées POSIX et la bibliothèque de règle propagent
+  désormais `$(LDFLAGS)` pour que le runtime ASan soit lié.
+- Sous MinGW/WinLibs, `test_san` affiche un message explicite et échoue :
+  la toolchain ne fournit pas `libasan` (comportement vérifié).
+
+### CI
+
+- Job `sanitize` sur `ubuntu-latest` : `make test_san` avec
+  `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1` et
+  `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`.
+- Les jobs Ubuntu/Windows existants restent inchangés.
+
+### Vérifications
+
+- `mingw32-make test_san` : message de non-support MinGW et code de sortie
+  non nul (attendu).
+- Branche POSIX vérifiée à blanc (`make -n test_san OS=`) : objets dans
+  `bin/san/`, `-fsanitize` sur les compilations et les links, boucle de test
+  correcte.
+- L'exécution réelle d'ASan/UBSan aura lieu dans le job GitHub (pas de
+  toolchain POSIX local).
+
 ## État final du projet
 
-Les étapes 1 à 19 sont terminées. Le projet compile sans warning sous MinGW
+Les étapes 1 à 20 sont terminées. Le projet compile sans warning sous MinGW
 et POSIX, tous les tests passent, la cible de performance est atteinte sur
 les motifs creux (~5×10^5 gén./s glider) et l'interface pygame moderne
 fonctionne avec 20 thèmes, 25 règles B/S prêtes à l'emploi, l'import/export
 RLE, l'édition à la souris avec undo/redo, la timeline, la détection de
-cycles et l'enregistrement GIF.
+cycles et l'enregistrement GIF. La CI couvre Ubuntu, Windows et ASan/UBSan.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
 - SIMD AVX2 (complexité élevée, gain à mesurer) ;
-- packaging PyInstaller (GUI + `bin/liblife`) et ASan/UBSan en CI.
+- packaging PyInstaller (GUI + `bin/liblife`).
 
 En cas de reprise : lire `AGENTS.md` + ce fichier, lancer `make test`,
 puis reprendre « ÉTAPE EN COURS » ci-dessus.

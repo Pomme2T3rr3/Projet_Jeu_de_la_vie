@@ -18,7 +18,7 @@ SHARED_EXT  := .dll
 SHARED_LINK := -shared -Wl,--export-all-symbols
 PIC         :=
 LDLIBS      :=
-MKDIR       := mkdir $(BIN_DIR)
+MKDIR       := mkdir $(subst /,\,$(BIN_DIR))
 RUN_TESTS   = $(foreach e,$(TEST_BINS),@echo RUN $(subst /,\,$(e)) && $(subst /,\,$(e)) || exit 1 & )@echo All tests passed.
 else
 EXE         :=
@@ -56,7 +56,7 @@ RULE_SHARED := $(BIN_DIR)/rule_highlife$(SHARED_EXT)
 
 BENCH     := $(BIN_DIR)/bench$(EXE)
 
-.PHONY: all test py_test clean bench
+.PHONY: all test test_san py_test clean bench
 
 all: $(TARGET) $(LIB_SHARED)
 
@@ -72,7 +72,7 @@ $(LIB_SHARED): $(LIB_OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -shared $^ -o $@ -Wl,--export-all-symbols
 else
 $(LIB_SHARED): $(LIB_SRCS) $(wildcard $(INC_DIR)/*.h) | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(PIC) $(SHARED_LINK) $(LIB_SRCS) -o $@ $(LDLIBS)
+	$(CC) $(CFLAGS) $(PIC) $(SHARED_LINK) $(LIB_SRCS) -o $@ $(LDFLAGS) $(LDLIBS)
 endif
 
 # Separate compilation: one object per source module
@@ -85,7 +85,7 @@ $(BIN_DIR)/%$(EXE): $(TEST_DIR)/%.c $(LIB_OBJS) | $(BIN_DIR)
 
 # Test rule library: compiled as a shared object/dynamic library
 $(RULE_SHARED): $(TEST_DIR)/rule_highlife.c | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(PIC) $(SHARED_LINK) $< -o $@
+	$(CC) $(CFLAGS) $(PIC) $(SHARED_LINK) $< -o $@ $(LDFLAGS)
 
 # Benchmark harness (built on demand: make bench)
 $(BENCH): bench/bench.c $(LIB_OBJS) | $(BIN_DIR)
@@ -96,6 +96,24 @@ bench: $(BENCH)
 # Run every test executable (the loop is platform-specific)
 test: $(TEST_BINS) $(RULE_SHARED) $(TARGET) $(LIB_SHARED)
 	$(RUN_TESTS)
+
+# Sanitizer build (ASan + UBSan) in a separate bin/san tree, so the normal
+# artefacts are left untouched. Linux/macOS toolchains and CI support it;
+# WinLibs MinGW does not ship libasan.
+SAN_CFLAGS  := -std=c11 -Wall -Wextra -O1 -g -fsanitize=address,undefined \
+               -fno-omit-frame-pointer -Iinclude
+SAN_LDFLAGS := -fsanitize=address,undefined
+
+ifeq ($(OS),Windows_NT)
+test_san:
+	@echo "test_san: ASan/UBSan are not available in this MinGW toolchain."
+	@echo "Run 'make test_san' on Linux/macOS or let the CI sanitizer job do it."
+	@exit 1
+else
+test_san:
+	$(MAKE) test BIN_DIR=$(BIN_DIR)/san CFLAGS="$(SAN_CFLAGS)" \
+	        LDFLAGS="$(SAN_LDFLAGS)"
+endif
 
 # Headless Python tests (RLE, GIF recorder, GUI helpers). Override the
 # interpreter with: make py_test PYTHON=python3
