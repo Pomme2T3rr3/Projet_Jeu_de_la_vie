@@ -60,7 +60,11 @@ défilante regroupant les motifs par catégorie.
 | `+` / `-` | double / divise par deux la vitesse cible |
 | `F` / `Home` | cadre le motif courant |
 | molette | zoom autour du curseur (jusqu'à 64 px/cellule) |
-| clic-glisser / flèches | déplacement de la vue |
+| clic gauche (glisser) | peint des cellules (met la simulation en pause) |
+| clic droit (glisser) | efface des cellules |
+| bouton milieu / `Maj`+glisser / flèches | déplacement de la vue |
+| `Ctrl+Z` / `Ctrl+Y` | annuler / refaire un trait |
+| `Ctrl+S` | sauvegarde le motif édité |
 | glisser-déposer | charge un fichier `.rle` ou `.sparse` |
 | `F1` / engrenage | ouvre les réglages |
 | Échap | quitter (ou fermer les réglages) |
@@ -80,7 +84,8 @@ persistant, organisé en quatre onglets :
   timeline, pause automatique à l'extinction, prise en compte de la règle
   des fichiers RLE (les options de timeline/cycles arrivent dans les phases
   suivantes).
-- **Editing** : taille du pinceau pour l'édition à la souris.
+- **Editing** : pinceau (1, 2, 4 ou 8 cellules), boutons Undo/Redo et
+  rappel des raccourcis de peinture.
 - **About** : raccourcis et version.
 
 Les changements sont appliqués immédiatement et enregistrés dans
@@ -140,6 +145,21 @@ géré côté Python par `gui/rle_format.py` :
 - **Export** : une sauvegarde dont le chemin se termine par `.rle` est
   sérialisée au format RLE. La config C (`savetype=sparse|dense`) n'est pas
   modifiée : la sérialisation reste entièrement côté Python.
+
+### Édition à la souris
+
+Le canevas est éditable à tout moment : un clic gauche (ou un glisser)
+peint des cellules, un clic droit efface, et le premier trait met
+automatiquement la simulation en pause. Le pinceau (1, 2, 4 ou 8 cellules)
+est choisi dans l'onglet **Editing** ; un liseré rappelle son emprise sous
+le curseur. Les traits rapides sont interpolés (Bresenham) pour ne jamais
+laisser de trou.
+
+Chaque trait est annulable : `Ctrl+Z` défait jusqu'à 100 traits et
+`Ctrl+Y` les refait. `Ctrl+S` sauvegarde l'état courant vers le chemin
+`save=` de la config, ou vers `edited.sparse` à la racine du projet à
+défaut ; une extension `.rle` déclenche l'export RLE. `R` recharge le
+motif d'origine du catalogue (les éditions non sauvegardées sont perdues).
 
 Options de développement : `--speed N` (débit initial), `--max` (démarrage en
 mode `MAX`), `--frames N` (quitte après N images) et `--screenshot f.png`
@@ -227,7 +247,7 @@ savetype=sparse
 ```
 include/   en-têtes publics (chunks, dense, pattern, rule, sim_config)
 src/       moteur C + CLI
-tests/     suites de tests + DLL de règle HighLife
+tests/     suites C + tests/python/ (RLE, édition) + DLL HighLife
 gui/       interface pygame (ctypes), thèmes et réglages persistants
 patterns/  catalogue de motifs .sparse/.rle (catalog.txt)
 bench/     harnais de performance

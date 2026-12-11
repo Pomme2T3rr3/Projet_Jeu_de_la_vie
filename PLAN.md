@@ -1,10 +1,11 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
-> **Checkpoint du 2026-12-11.** Lire ce fichier EN PREMIER pour reprendre.
-> Dernier commit fonctionnel : `4da5da2` ("Wire RLE import and export into the
-> GUI"), suivi du commit final de l'étape 15 (motifs d'exemple + README/PLAN).
-> L'état git doit être propre. **Les étapes 1–15 sont DONE** ; la prochaine
-> extension planifiée est l'édition à la souris (voir « ÉTAPE EN COURS »).
+> **Checkpoint du 2026-12-11 (soir).** Lire ce fichier EN PREMIER pour
+> reprendre. Dernier commit fonctionnel : `cfeaa0d` ("Add mouse painting with
+> brush, undo/redo and save"), suivi du commit de documentation de l'étape 16.
+> L'état git doit être propre. **Les étapes 1–16 sont DONE** ; la prochaine
+> extension planifiée est la timeline / détection de période (voir
+> « ÉTAPE EN COURS »).
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -50,6 +51,7 @@ du PDF est explicitement levée, pygame a été choisi.
 | 13 | Thèmes (20), réglages persistants, animations, menu F1 | DONE `0e8ea1a` |
 | 14 | Règles B/S intégrées côté C + 25 préréglages GUI | DONE `97ef0e6` |
 | 15 | Import/export RLE (bulk C + module Python + GUI + exemples) | DONE `4da5da2` |
+| 16 | Édition souris (pinceau, undo/redo 100 traits, Ctrl+S, aperçu) | DONE `cfeaa0d` |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -324,10 +326,11 @@ Travail réalisé :
    champ personnalisé `B.../S...` validé par le moteur C.
 2. ~~Import/export RLE (module Python + tests, drag & drop, règle du
    fichier).~~ **FAIT (étape 15)** : voir le résumé ci-dessous.
-3. **Édition à la souris (PROCHAINE ÉTAPE)** : peindre/effacer, pinceau,
-   pause auto, undo/redo, sauvegarde du motif édité.
-4. Hash d'état + clone C, snapshots/timeline, détection de période et
-   auto-pause.
+3. ~~Édition à la souris : peindre/effacer, pinceau, pause auto, undo/redo,
+   sauvegarde du motif édité.~~ **FAIT (étape 16)** : voir le résumé
+   ci-dessous.
+4. **Hash d'état + clone C, snapshots/timeline, détection de période et
+   auto-pause (PROCHAINE ÉTAPE).**
 5. Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
    ASan/packaging, README/PLAN à jour.
 
@@ -373,13 +376,50 @@ reste strictement `sparse|dense` côté C, donc l'export RLE est 100 % Python).
   verts, smoke test complet `file=glider.rle end=3 save=out.rle` → RLE
   exporté et relu correctement.
 
+## ÉTAPE 16 — DONE (`cfeaa0d`)
+
+Édition à la souris dans `gui/life_gui.py` (aucun changement C) :
+
+- **Contrôles** : clic/glisser gauche = peindre, clic/glisser droit =
+  effacer ; le premier trait met la simulation en pause (`running=False`,
+  `done=False`, `extinct_reported=False`). Le pan passe au bouton milieu ou
+  à `Maj`+glisser (les flèches restent disponibles) ; le zoom molette est
+  inchangé. Curseur croix au-dessus du canevas.
+- **Pinceau** : tailles 1/2/4/8 (réglage `brush` existant), emprise carrée
+  centrée, liseré d'aperçu sous le curseur. Les glissers rapides sont
+  interpolés par Bresenham (`paint_line`) pour éviter les trous.
+- **Undo/redo** : chaque trait enregistre les valeurs anciennes des seules
+  cellules modifiées (`_edit_old`) ; pile de 100 traits max, `Ctrl+Z` /
+  `Ctrl+Y` (+ `Ctrl+Shift+Z`), boutons Undo/Redo dans l'onglet Editing.
+  Undo/redo remettent `running=False`.
+- **Sauvegarde** : `save_current(path=None)` gère sparse/dense et RLE
+  (`save_rle_pattern` ne fait plus le toast lui-même) ; `finish()` réutilise
+  cette fonction. `Ctrl+S` écrit vers `save=` ou, à défaut,
+  `edited.sparse` à la racine du projet.
+- **UI** : onglet Editing complété (boutons Undo/Redo, aide), raccourcis
+  ajoutés à About et au docstring ; les toasts sont désormais dessinés
+  au-dessus du modal.
+- **Robustesse headless** : `pygame.mouse.set_cursor` est protégé contre
+  `pygame.error` (le driver dummy n'a pas de curseur système).
+- **Tests** : `tests/python/test_edit_gui.py` (8 cas) — conversion
+  écran→cellule, peinture/effacement, pinceau 2×2, interpolation, events
+  souris (peindre/effacer/pan), raccourcis Ctrl, sauvegarde sparse/RLE,
+  rendu et bouton Undo de l'onglet Editing. Total Python : 32 tests verts ;
+  `mingw32-make test` vert, zéro warning.
+
+### Note d'ergonomie
+
+Le pan au clic gauche a été remplacé par la peinture. Pour déplacer la vue :
+bouton milieu, `Maj`+glisser, ou flèches. C'est documenté dans le README,
+l'onglet About et l'aide de l'onglet Editing.
 
 ## État final du projet
 
-Les étapes 1 à 15 sont terminées. Le projet compile sans warning, tous les
+Les étapes 1 à 16 sont terminées. Le projet compile sans warning, tous les
 tests passent, la cible de performance est atteinte sur les motifs creux
 (~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne avec 20
-thèmes, 25 règles B/S prêtes à l'emploi et l'import/export RLE.
+thèmes, 25 règles B/S prêtes à l'emploi, l'import/export RLE et l'édition à
+la souris avec undo/redo.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
@@ -444,6 +484,11 @@ puis reprendre « ÉTAPE EN COURS » ci-dessus.
   conserve le motif courant. L'en-tête `rule =` n'est appliqué que si le
   réglage `apply_rle_rule` est actif. L'export RLE passe par `finish()` et
   ne modifie pas `savetype` (toujours `sparse|dense` côté C).
+- Édition : le clic gauche peint désormais (le pan est au bouton milieu ou
+  `Maj`+glisser). Chaque trait est une entrée d'undo (max 100) ; l'édition
+  auto-pause et remet `done=False`. `Ctrl+S` sans `save=` écrit
+  `edited.sparse` à la racine. En headless, `pygame.mouse.set_cursor` peut
+  lever `pygame.error` : l'appel est déjà protégé, ne pas le retirer.
 - GUI : pour un test headless, `SDL_VIDEODRIVER=dummy` (la boucle tourne, la
   fenêtre n'apparaît pas ; tuer le processus après quelques secondes).
 - `pygame.image.frombuffer` valide la taille du buffer : le buffer de rendu
