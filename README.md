@@ -342,3 +342,9 @@ patterns/  catalogue de motifs .sparse/.rle (catalog.txt)
 bench/     harnais de performance
 bin/       artefacts de compilation (ignoré par git)
 ```
+
+## Licence
+
+MIT — voir `LICENSE`. Le moteur est réutilisable par le projet de jeu
+`life-arena`, qui l'épingle en submodule.
+
