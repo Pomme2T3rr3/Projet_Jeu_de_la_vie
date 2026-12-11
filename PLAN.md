@@ -1,12 +1,10 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
-> **Checkpoint du 2026-12-10 (fin de session, étape 15 pas encore codée).**
-> Lire ce fichier EN PREMIER pour reprendre. Dernier commit fonctionnel :
-> `97ef0e6` ("Add built-in B/S rules in C engine with 25 GUI presets"), suivi
-> du commit checkpoint PLAN.md (HEAD après cette session). L'état git doit être
-> propre. **Les étapes 1–14 sont DONE** ; l'étape 15 (RLE import/export) est
-> explorée mais **aucun code RLE n'est écrit** — voir « ÉTAPE 15 — À FAIRE »
-> ci-dessous pour le plan détaillé avec numéros de ligne.
+> **Checkpoint du 2026-12-11.** Lire ce fichier EN PREMIER pour reprendre.
+> Dernier commit fonctionnel : `4da5da2` ("Wire RLE import and export into the
+> GUI"), suivi du commit final de l'étape 15 (motifs d'exemple + README/PLAN).
+> L'état git doit être propre. **Les étapes 1–15 sont DONE** ; la prochaine
+> extension planifiée est l'édition à la souris (voir « ÉTAPE EN COURS »).
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -51,6 +49,7 @@ du PDF est explicitement levée, pygame a été choisi.
 | 12 | GUI moderne + catalogue de motifs | DONE `35fe725` |
 | 13 | Thèmes (20), réglages persistants, animations, menu F1 | DONE `0e8ea1a` |
 | 14 | Règles B/S intégrées côté C + 25 préréglages GUI | DONE `97ef0e6` |
+| 15 | Import/export RLE (bulk C + module Python + GUI + exemples) | DONE `4da5da2` |
 
 À la fin de l'étape 9, tout compile sans warning et les 5 suites de tests
 passent. Le chemin rapide B3/S23 est désormais bit-parallèle par chunk (SWAR),
@@ -103,6 +102,7 @@ chunk_store *chunk_store_new(void);
 void chunk_store_free(chunk_store *s);
 int  chunk_store_get(const chunk_store *s, int x, int y);          /* 0/1 */
 void chunk_store_set(chunk_store *s, int x, int y, int alive);
+long chunk_store_set_cells(chunk_store *s, const int *cells, long n);
 long chunk_store_population(const chunk_store *s);
 void chunk_store_step(chunk_store *cur, chunk_store *next, rule_fn rule); /* NULL = Life */
 int  chunk_store_active_chunks(const chunk_store *s);
@@ -322,79 +322,64 @@ Travail réalisé :
    `src/rule.c`, chemin natif `chunk_store_step_bs(_n)` dans `src/chunks.c`,
    tests `tests/test_rule.c`, 25 préréglages dans `gui/rule_presets.py`,
    champ personnalisé `B.../S...` validé par le moteur C.
-2. Import/export RLE (module Python + tests, drag & drop, règle du fichier).
-   **EXPLORÉ, À CODER — voir la section dédiée ci-dessous.**
-3. Édition à la souris (peindre/effacer, pinceau, pause auto), undo/redo,
-   sauvegarde du motif édité.
+2. ~~Import/export RLE (module Python + tests, drag & drop, règle du
+   fichier).~~ **FAIT (étape 15)** : voir le résumé ci-dessous.
+3. **Édition à la souris (PROCHAINE ÉTAPE)** : peindre/effacer, pinceau,
+   pause auto, undo/redo, sauvegarde du motif édité.
 4. Hash d'état + clone C, snapshots/timeline, détection de période et
    auto-pause.
 5. Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
    ASan/packaging, README/PLAN à jour.
 
-## ÉTAPE 15 — À FAIRE : import/export RLE
+## ÉTAPE 15 — DONE (`4da5da2`)
 
-**État au checkpoint : exploration TERMINÉE, aucun code RLE écrit.**
-Extension auto-imposée (pas dans le PDF du sujet ; `savetype` reste strictement
-`sparse|dense` côté C, donc l'export RLE est 100 % côté Python).
+Import/export RLE. Extension auto-imposée (pas dans le PDF ; `savetype`
+reste strictement `sparse|dense` côté C, donc l'export RLE est 100 % Python).
 
-### Design acté (ne pas rouvrir les débats sans raison)
+### Ce qui a été fait (ne pas refaire)
 
-- **Parsing RLE en Python** : nouveau module `gui/rle_format.py` pur
-  (parse + serialize). Support : commentaires `#`, en-têtes `x =`, `y =`,
-  `rule =`, longueurs de run (digits), symboles `b` (mort) / `o` (vivant) /
-  `$` (fin de ligne, avec compteur) / `!` (fin de fichier).
-- **Chargement en masse côté C** : ajouter l'API publique
-  `long chunk_store_set_cells(chunk_store *s, const int *cells, long n)`
-  (`cells` = tableau plat de 2n ints : x0,y0,x1,y1,... ; retourne le nombre
-  de cellules posées, -1 si OOM). Motif : chargement atomique comme
-  `src/pattern.c` `load_sparse_rest` (tout parser avant de toucher au store).
-  Miroir ctypes dans `gui/life_gui.py` (~ligne 100-153,区和 autres déclarations)
-  + test dans `tests/test_chunks.c`. Alternative écartée : appels FFI par
-  cellule (lents) ou fichier `.sparse` temporaire (laid).
-- **`apply_rle_rule`** (réglage persistant, défaut True, déjà présent dans
-  `gui/app_settings.py`) : si un `.rle` importé contient un en-tête `rule =`
-  et que le réglage est actif → `set_bs_rule(spec)` (gui/life_gui.py ~ligne
-  779, gère déjà la validation via le moteur C).
-- **Catalogue** : le scan de secours ne filtre que `.sparse` (~ligne 288) →
-  accepter aussi `.rle`. `sparse_cell_count` (~ligne 299) ne marche que sur
-  le format sparse → pour `.rle` renvoyer `None` ou compter via le parseur.
-- **Drag & drop** : pygame 2.6.1 = SDL2, support DROPFILE incertain → tester
-  `hasattr(pygame, "DROPFILE")` à l'exécution et dégrader proprement.
-  Événements à gérer dans `handle_events` (~ligne 1143).
-- **Export** : intercepter dans `finish()` (~ligne 675-685) tout chemin de
-  sauvegarde finissant par `.rle` → `chunk_store_dump_rect` sur la bbox →
-  sérialiser en Python. Pas de changement C (savetype reste sparse|dense).
-
-### Points d'intégration GUI (numéros de ligne AVANT toute modification)
-
-- `gui/life_gui.py` : déclarations ctypes ~100-153 ; scan catalogue ~288 ;
-  `sparse_cell_count` ~299 ; `new_stores` ~534 ; `load_pattern` ~578
-  (intercepter `.rle` ici) ; `replace_stores` ~610 ; `finish()` ~675-685 ;
-  `set_bs_rule` ~779 ; lignes `apply_rle_rule` ~1080 et ~2043 ;
-  `handle_events` ~1143 ; `run()` ~2157.
-- `include/chunks.h` + `src/chunks.c` : API bulk à ajouter (`chunk_store_set`
-  est à src/chunks.c:368 ; helpers internes disponibles : `store_chunk_for`,
-  `table_find`, `pack_key`, `floor_div16`, `mod16`).
-- `src/pattern.c` : précédent du chargement atomique à respecter.
-- Tests C : `tests/test_chunks.c` ; tests Python headless : `$env:SDL_VIDEODRIVER="dummy"`.
-
-### Ordre d'attaque (commit après chaque sous-étape verte)
-
-1. C : `chunk_store_set_cells` (+ test) → `mingw32-make test` → commit.
-2. Python : `gui/rle_format.py` (parse + serialize) + tests headless → commit.
-3. Câblage GUI : `.rle` dans `load_pattern`, filtre catalogue,
-   `apply_rle_rule`, export `.rle` dans `finish()`, DROPFILE si dispo →
-   tests headless → commit.
-4. Motivos `.rle` d'exemple dans `patterns/` (éviter de dupliquer les entrées
-   `.sparse` du catalogue), mise à jour README/PLAN, commit.
+- **C** (`1ae3174`) : `long chunk_store_set_cells(chunk_store *s, const int
+  *cells, long n)` dans `chunks.h`/`chunks.c` — tableau plat
+  `x0,y0,x1,y1,...` ; retourne le nombre de cellules passées de mortes à
+  vivantes (doublons comptés une fois), 0 pour args invalides, -1 si OOM
+  (chargement partiel possible, comme le précédent `load_sparse_rest`).
+  Test `test_bulk_set_cells` dans `tests/test_chunks.c`.
+- **Python** (`e605813`) : `gui/rle_format.py` — `parse_rle`, `load_rle`,
+  `serialize_rle`, `save_rle`, `normalize_rule` (`B3/S23`, `23/3`, `Life`),
+  garde `MAX_CELLS` = 10 M contre les runs hostiles. Parseur : commentaires
+  `#`, en-tête `x/y/rule`, runs `b/o/$/!`, `!` final optionnel, en-tête
+  absent toléré (taille déduite des cellules). Sérialisation : bbox
+  normalisée, en-têtes + commentaires, lignes ≤ 70 caractères.
+  Tests : `tests/python/test_rle_format.py` (18 cas).
+- **GUI** (`4da5da2`) :
+  - `load_pattern` intercepte `.rle` → `load_rle_pattern` (parse Python puis
+    `chunk_store_set_cells`) ; un fichier invalide laisse le motif courant
+    intact et affiche un toast d'erreur.
+  - `apply_rle_rule` : en-tête `rule =` appliqué via `set_bs_rule` si le
+    réglage `apply_rle_rule` est actif (validation moteur C, ignorant
+    silencieusement une règle invalide avec un toast).
+  - `finish()` : un chemin `save=` finissant par `.rle` est sérialisé côté
+    Python via `chunk_store_for_each` (pas de buffer `w*h` plein).
+  - Drag & drop via `pygame.DROPFILE` (présent en pygame 2.6.1/SDL2) pour
+    `.rle`/`.sparse`, avec message pour les extensions inconnues.
+  - Catalogue : scan de secours et `pattern_cell_count` acceptent `.rle`.
+  - Tests : `tests/python/test_rle_gui.py` (6 cas, SDL dummy).
+- **Exemples** : `patterns/rle_samples/boat.rle` et `ship.rle` (still lifes
+  absents du catalogue `.sparse`), listés dans `patterns/catalog.txt`
+  (catégorie « RLE Samples »).
+- **Makefile** : cible `py_test` (`python -m unittest discover -s
+  tests/python -v`), `PYTHON` surchargeable.
+- **Validation** : `mingw32-make test` vert (zéro warning), 24 tests Python
+  verts, smoke test complet `file=glider.rle end=3 save=out.rle` → RLE
+  exporté et relu correctement.
 
 
 ## État final du projet
 
-Les étapes 1 à 14 sont terminées. Le projet compile sans warning, tous les
+Les étapes 1 à 15 sont terminées. Le projet compile sans warning, tous les
 tests passent, la cible de performance est atteinte sur les motifs creux
 (~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne avec 20
-thèmes et 25 règles B/S prêtes à l'emploi.
+thèmes, 25 règles B/S prêtes à l'emploi et l'import/export RLE.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
@@ -420,6 +405,9 @@ puis reprendre « ÉTAPE EN COURS » ci-dessus.
   --screenshot shot.png`.
 - pygame (déjà installé, 2.6.1) : `python -m pip install pygame` si besoin.
 - Benchmark (étape 9) : `mingw32-make bench` puis `bin/bench.exe`.
+- Tests Python headless (RLE + GUI) : depuis la racine,
+  `& "...\python.exe" -m unittest discover -s tests/python -v`
+  ou `mingw32-make py_test PYTHON="C:/.../python.exe"`.
 - Exemple fourni à la racine : `sim.conf` + `rpentomino.sparse`
   (`python gui/life_gui.py -c sim.conf` ou `bin/life.exe -c sim.conf`).
   Autre exemple de config :
@@ -451,6 +439,11 @@ puis reprendre « ÉTAPE EN COURS » ci-dessus.
   lancer le CLI et le GUI depuis la racine du projet.
 - GUI : le miroir ctypes `SimConfig` (dans `gui/life_gui.py`) doit rester
   synchronisé avec `include/sim_config.h` (ordre des champs).
+- RLE : l'import est atomique côté Python (le fichier est entièrement parsé
+  avant de créer les stores) ; une erreur de parse affiche un toast et
+  conserve le motif courant. L'en-tête `rule =` n'est appliqué que si le
+  réglage `apply_rle_rule` est actif. L'export RLE passe par `finish()` et
+  ne modifie pas `savetype` (toujours `sparse|dense` côté C).
 - GUI : pour un test headless, `SDL_VIDEODRIVER=dummy` (la boucle tourne, la
   fenêtre n'apparaît pas ; tuer le processus après quelques secondes).
 - `pygame.image.frombuffer` valide la taille du buffer : le buffer de rendu

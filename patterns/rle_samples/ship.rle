@@ -1,0 +1,4 @@
+#N Ship
+#C Six-cell still life, a boat variant.
+x = 3, y = 3, rule = B3/S23
+2o$obo$b2o!

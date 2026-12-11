@@ -61,6 +61,7 @@ défilante regroupant les motifs par catégorie.
 | `F` / `Home` | cadre le motif courant |
 | molette | zoom autour du curseur (jusqu'à 64 px/cellule) |
 | clic-glisser / flèches | déplacement de la vue |
+| glisser-déposer | charge un fichier `.rle` ou `.sparse` |
 | `F1` / engrenage | ouvre les réglages |
 | Échap | quitter (ou fermer les réglages) |
 
@@ -102,10 +103,11 @@ Un exemple prêt à l'emploi est fourni : `sim.conf` charge le R-pentomino
 
 ### Catalogue de motifs
 
-Les motifs sont des fichiers `patterns/<catégorie>/*.sparse` décrits par
-`patterns/catalog.txt` (une ligne `catégorie|nom affiché|fichier`). Le
-catalogue fourni couvre les still lifes, oscillateurs, vaisseaux, methuselahs
-et canons classiques, plus une soupe aléatoire synthétique :
+Les motifs sont des fichiers `patterns/<catégorie>/*.sparse` ou `*.rle`
+décrits par `patterns/catalog.txt` (une ligne
+`catégorie|nom affiché|fichier`). Le catalogue fourni couvre les still
+lifes, oscillateurs, vaisseaux, methuselahs et canons classiques, plus une
+soupe aléatoire synthétique et deux exemples au format RLE :
 
 | Catégorie | Motifs |
 |---|---|
@@ -114,11 +116,30 @@ et canons classiques, plus une soupe aléatoire synthétique :
 | Spaceships | Glider, LWSS, MWSS, HWSS, Loafer |
 | Methuselahs | R-pentomino, Acorn, Diehard, Bunnies |
 | Guns | Gosper Glider Gun |
+| RLE Samples | Boat, Ship |
 | Generators | Random Soup (générée) |
 
-Ajouter un motif revient à déposer un `.sparse` et une ligne dans
-`catalog.txt`. Sans `catalog.txt`, la GUI scanne récursivement le dossier
-`patterns/` et dérive les noms des fichiers.
+Ajouter un motif revient à déposer un `.sparse` (ou `.rle`) et une ligne
+dans `catalog.txt`. Sans `catalog.txt`, la GUI scanne récursivement le
+dossier `patterns/` et dérive les noms des fichiers.
+
+### Import / export RLE
+
+Le format RLE (run-length encoded), standard de la communauté Life, est
+géré côté Python par `gui/rle_format.py` :
+
+- **Import** : un `.rle` peut venir du catalogue, de `--pattern
+  chemin/motif.rle`, d'une config `file=...rle` ou d'un fichier déposé sur
+  la fenêtre. Le motif est parsé puis chargé en masse dans le moteur C
+  (`chunk_store_set_cells`) ; un fichier illisible est refusé sans toucher
+  au motif courant.
+- **Règle du fichier** : si l'en-tête contient `rule = ...` (notations
+  `B3/S23` ou `23/3`), la règle est appliquée. L'option
+  « Apply rule stored in RLE files » de l'onglet Simulation désactive ce
+  comportement.
+- **Export** : une sauvegarde dont le chemin se termine par `.rle` est
+  sérialisée au format RLE. La config C (`savetype=sparse|dense`) n'est pas
+  modifiée : la sérialisation reste entièrement côté Python.
 
 Options de développement : `--speed N` (débit initial), `--max` (démarrage en
 mode `MAX`), `--frames N` (quitte après N images) et `--screenshot f.png`
@@ -196,6 +217,8 @@ savetype=sparse
 - `mingw32-make test` : 5 suites assert-based (chunk store, grille dense,
   formats de fichiers, règles dynamiques dont HighLife B36/S23, parser de
   config). Codes de sortie : 0 = tout passe.
+- `mingw32-make py_test` : tests Python headless (`tests/python/`) du
+  lecteur/écrivain RLE et de son intégration GUI (SDL dummy).
 - `mingw32-make bench && bin/bench.exe` : débit sur glider, soup 256×256 et
   tuilage de blinkers.
 
@@ -206,7 +229,7 @@ include/   en-têtes publics (chunks, dense, pattern, rule, sim_config)
 src/       moteur C + CLI
 tests/     suites de tests + DLL de règle HighLife
 gui/       interface pygame (ctypes), thèmes et réglages persistants
-patterns/  catalogue de motifs .sparse (catalog.txt)
+patterns/  catalogue de motifs .sparse/.rle (catalog.txt)
 bench/     harnais de performance
 bin/       artefacts de compilation (ignoré par git)
 ```

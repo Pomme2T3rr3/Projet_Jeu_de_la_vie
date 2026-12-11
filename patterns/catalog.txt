@@ -1,4 +1,4 @@
-# category|display name|sparse file (@random = generated)
+# category|display name|pattern file (.sparse or .rle, @random = generated)
 Still lifes|Block|still_lifes/block.sparse
 Still lifes|Beehive|still_lifes/beehive.sparse
 Still lifes|Loaf|still_lifes/loaf.sparse
@@ -20,4 +20,6 @@ Methuselahs|Acorn|methuselahs/acorn.sparse
 Methuselahs|Diehard|methuselahs/diehard.sparse
 Methuselahs|Bunnies|methuselahs/bunnies.sparse
 Guns|Gosper Glider Gun|guns/gosper_glider_gun.sparse
+RLE Samples|Boat|rle_samples/boat.rle
+RLE Samples|Ship|rle_samples/ship.rle
 Generators|Random Soup|@random
