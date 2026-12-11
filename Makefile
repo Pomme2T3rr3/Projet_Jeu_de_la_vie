@@ -28,7 +28,7 @@ TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BIN_DIR)/%.exe,$(TEST_SRCS))
 # Test rule library loaded dynamically by test_rule.exe (HighLife B36/S23)
 RULE_DLL := $(BIN_DIR)/rule_highlife.dll
 
-.PHONY: all test clean bench
+.PHONY: all test py_test clean bench
 
 all: $(TARGET) $(LIB_DLL)
 
@@ -62,6 +62,13 @@ bench: $(BIN_DIR)/bench.exe
 # Run every test executable (expanded by make into one cmd line)
 test: $(TEST_BINS) $(RULE_DLL) $(TARGET) $(LIB_DLL)
 	$(foreach e,$(TEST_BINS),@echo RUN $(subst /,\,$(e)) && $(subst /,\,$(e)) || exit 1 & )@echo All tests passed.
+
+# Headless Python tests (RLE reader/writer, GUI helpers). Override the
+# interpreter with: mingw32-make py_test PYTHON=python3
+PYTHON ?= python
+
+py_test:
+	$(PYTHON) -m unittest discover -s tests/python -v
 
 $(BIN_DIR):
 	mkdir $(BIN_DIR)
