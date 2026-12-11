@@ -22,6 +22,7 @@ Controls:
     C                       clear the grid (Ctrl+Z restores it)
     T                       capture a timeline snapshot now
     [ / ]                   rewind / forward to the previous / next snapshot
+    G                       start / stop an animated GIF recording
     wheel                   zoom around the cursor
     F / Home                fit the current pattern on screen
     Esc                     quit
@@ -43,6 +44,7 @@ except ImportError:
     sys.exit("error: pygame is required (python -m pip install pygame)")
 
 import app_settings
+import recorder
 import rle_format
 import rule_presets
 import ui_themes
@@ -83,6 +85,8 @@ TIMELINE_MAX = 24
 TIMELINE_POP_LIMIT = 100_000
 CYCLE_MAX_SAMPLES = 1024
 HASH_POP_LIMIT = 200_000
+RECORD_FPS_CHOICES = (5, 10, 15, 20, 30, 60)
+RECORD_SECONDS_CHOICES = (5, 10, 20, 30, 60)
 
 
 def load_engine():
@@ -479,6 +483,7 @@ class App:
         self.pattern_key = None
         self.pattern_name = "R-pentomino"
         self.pattern_source = None
+        self.recorder = None
         self.toast_text = ""
         self.toast_until = 0.0
         self.toast_start = 0.0
@@ -841,6 +846,83 @@ class App:
         rle_format.save_rle(path, cells, rule=rule,
                             comments=["Exported by Game of Life GUI"])
         return True
+
+    # -- GIF recording --------------------------------------------------
+
+    def recording(self):
+        return self.recorder is not None and self.recorder.active
+
+    def start_recording(self):
+        """Begin a GIF capture of the whole window."""
+        if self.recording():
+            return False
+        fps = clamp(int(self.settings.get("record_fps", 20)), 1, 60)
+        seconds = clamp(float(self.settings.get("record_seconds", 20.0)),
+                        0.5, 300.0)
+        folder = os.path.join(self.root, "recordings")
+        path = os.path.join(folder, time.strftime("life_%Y%m%d_%H%M%S.gif"))
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if os.path.exists(path):
+                stem, ext = os.path.splitext(path)
+                path = "%s_%d%s" % (stem, int(time.time() * 1000) % 1000,
+                                    ext)
+            self.recorder = recorder.Recorder(
+                path, self.screen.get_size(), fps=fps, seconds=seconds)
+        except (OSError, ValueError, pygame.error) as exc:
+            self.recorder = None
+            self.toast("Recording failed: %s" % exc, 4)
+            return False
+        self.toast("Recording to %s (%d fps, %gs) - G stops"
+                   % (os.path.basename(path), fps, seconds), 4)
+        return True
+
+    def stop_recording(self, silent=False):
+        rec = self.recorder
+        if rec is None:
+            return
+        self.recorder = None
+        try:
+            rec.close()
+        except OSError:
+            pass
+        if not silent:
+            if rec.frames:
+                self.toast("Saved %s (%d frames)"
+                           % (os.path.relpath(rec.path, self.root),
+                              rec.frames), 4)
+            else:
+                try:
+                    os.remove(rec.path)
+                except OSError:
+                    pass
+                self.toast("Recording cancelled (no frames)", 3)
+
+    def toggle_recording(self):
+        if self.recording():
+            self.stop_recording()
+        else:
+            self.start_recording()
+
+    def capture_recording_frame(self):
+        rec = self.recorder
+        if rec is None or not rec.active:
+            return
+        try:
+            rec.add_frame(self.screen)
+        except (OSError, ValueError, pygame.error) as exc:
+            self.recorder = None
+            try:
+                rec.close()
+            except OSError:
+                pass
+            self.toast("Recording stopped: %s" % exc, 4)
+            return
+        if not rec.active:  # duration reached inside add_frame
+            self.recorder = None
+            self.toast("Saved %s (%d frames)"
+                       % (os.path.relpath(rec.path, self.root),
+                          rec.frames), 4)
 
     # -- mouse editing --------------------------------------------------
 
@@ -1406,6 +1488,11 @@ class App:
             pygame.Rect(px, controls_y, 52, 34), "speed_max",
             "Maximum throughput", label="MAX",
             active=self.max_mode))
+        px += 60
+        self.buttons.append(Button(
+            pygame.Rect(px, controls_y, 52, 34), "record",
+            "Record an animated GIF", label="REC",
+            active=self.recording()))
         self._speed_end = px + 52
 
         # Zoom group, right aligned.
@@ -1531,7 +1618,7 @@ class App:
                        ("auto_pause_extinct", "Pause when population extinct"),
                        ("apply_rle_rule", "Apply rule stored in RLE files"))
             content_h = (28 + rows * (chip_h + 6) + 12 + 46 + 14 +
-                         len(toggles) * 40 + 10)
+                         len(toggles) * 40 + 40 + 2 * 40 + 10)
             self.settings_scroll = clamp(
                 self.settings_scroll, 0, max(0, content_h - content.h))
             ty = content.y + 28 - self.settings_scroll
@@ -1553,6 +1640,13 @@ class App:
                 r = pygame.Rect(content.x, ty, content.w, 38)
                 self.settings_hits.append({"rect": r,
                                            "kind": "sim_row",
+                                           "value": key})
+                ty += 40
+            ty += 26
+            for key in ("record_fps", "record_seconds"):
+                r = pygame.Rect(content.x, ty, content.w, 38)
+                self.settings_hits.append({"rect": r,
+                                           "kind": "record_opt",
                                            "value": key})
                 ty += 40
         elif tab == "Editing":
@@ -1766,6 +1860,8 @@ class App:
             self.do_action("clear")
         elif key == pygame.K_m:
             self.do_action("speed_max")
+        elif key == pygame.K_g:
+            self.do_action("record")
         elif key == pygame.K_f or key == pygame.K_HOME:
             self.do_action("fit")
         elif key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
@@ -1876,6 +1972,18 @@ class App:
             elif kind == "sim_row":
                 if self.settings_content.colliderect(rect):
                     self.toggle_setting(value)
+            elif kind == "record_opt":
+                if self.settings_content.colliderect(rect):
+                    choices = (RECORD_FPS_CHOICES
+                               if value == "record_fps"
+                               else RECORD_SECONDS_CHOICES)
+                    current = self.settings.get(value, choices[0])
+                    index = (choices.index(int(current))
+                             + 1) % len(choices) if int(current) in choices \
+                        else 0
+                    self.settings[value] = choices[index]
+                    self.save_settings()
+                    self.layout()
             elif kind == "history_action":
                 if self.settings_content.colliderect(rect):
                     if value == "capture":
@@ -1931,6 +2039,8 @@ class App:
             if self.max_mode:
                 self.max_batch = 100
                 self.measured_rate = 0.0
+        elif action == "record":
+            self.toggle_recording()
         elif action == "zoom_in":
             self.zoom_at(1.3)
         elif action == "zoom_out":
@@ -2021,6 +2131,8 @@ class App:
         self.draw_theme_fade()
         pygame.display.flip()
         self.frame_count += 1
+        if self.recorder is not None:
+            self.capture_recording_frame()
 
     def draw_theme_fade(self):
         if self._theme_fade is None:
@@ -2093,8 +2205,11 @@ class App:
         pygame.draw.circle(self.screen, C.accent_dim, dot, 10, 2)
         self.text(f["title"], "GAME OF LIFE", C.text,
                   (rect.x + 40, rect.y + 12))
-        self.text(f["small"], "sparse chunks  ·  %s" % self.pattern_name,
-                  C.muted, (rect.x + 41, rect.y + 42))
+        subtitle = "sparse chunks  ·  %s" % self.pattern_name
+        if self.recording():
+            subtitle += "  ·  REC %ds" % int(self.recorder.elapsed())
+        self.text(f["small"], subtitle, C.muted,
+                  (rect.x + 41, rect.y + 42))
 
         pop = (self.lib.chunk_store_population(self.cur)
                if self.cur else 0)
@@ -2360,6 +2475,9 @@ class App:
                                  border_radius=13)
             fill = ui_themes.mix(C.accent, (255, 255, 255), 0.16 * amt)
             border = ui_themes.mix(C.accent, (255, 255, 255), 0.25 * amt)
+        elif btn.action == "record" and btn.active:
+            fill = ui_themes.mix(C.red, (255, 255, 255), 0.12 * amt)
+            border = C.red
         elif btn.active:
             fill = ui_themes.mix(C.accent_dim, C.hover, 0.35 * amt)
             border = C.accent
@@ -2370,7 +2488,8 @@ class App:
         pygame.draw.rect(self.screen, border, btn.rect, width=1,
                          border_radius=9)
 
-        ink = C.accent_ink if btn.primary else (
+        ink = C.accent_ink if btn.primary or (
+            btn.action == "record" and btn.active) else (
             C.accent if btn.active else C.text)
         if btn.label:
             font = (self.fonts["tiny"] if btn.label == "MAX"
@@ -2662,6 +2781,33 @@ class App:
             self.draw_switch(rect.right - 46, rect.y + 8,
                              bool(self.settings.get(key)))
 
+        first = True
+        for hit in self.settings_hits:
+            if hit["kind"] != "record_opt":
+                continue
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            if first:
+                self.text(f["tiny"], "GIF RECORDING (G OR REC BUTTON)",
+                          C.faint, (rect.x, rect.y - 18))
+                first = False
+            key = hit["value"]
+            if rect.collidepoint(self.hover_pos):
+                pygame.draw.rect(self.screen, C.panel2, rect,
+                                 border_radius=8)
+            if key == "record_fps":
+                title = "Frame rate"
+                value = "%d fps" % int(self.settings.get(key, 20))
+            else:
+                title = "Duration"
+                value = "%d s" % int(self.settings.get(key, 20))
+            self.text(f["body"], title, C.text, (rect.x + 6, rect.y + 4))
+            self.text(f["small"], "Click to cycle the value", C.faint,
+                      (rect.x + 6, rect.y + 20))
+            self.text(f["body_b"], value, C.accent,
+                      (rect.right - 12, rect.centery), "midright")
+
     def draw_settings_editing(self):
         content = self.settings_content
         f = self.fonts
@@ -2805,6 +2951,8 @@ class App:
              f["small"], 0),
             ("T / [ / ]                snapshot / rewind / forward", C.text,
              f["small"], 0),
+            ("G                        record an animated GIF", C.text,
+             f["small"], 0),
             ("F                        fit the pattern", C.text,
              f["small"], 0),
             ("Esc                      close settings / quit", C.text,
@@ -2866,6 +3014,7 @@ class App:
                 pygame.image.save(self.screen, shots)
                 print("screenshot saved to %s" % shots)
         finally:
+            self.stop_recording(silent=True)
             self.save_settings()
             if self.rule_mod:
                 self.lib.rule_module_close(self.rule_mod)

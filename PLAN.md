@@ -1,10 +1,10 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-11 (soir).** Lire ce fichier EN PREMIER pour
-> reprendre. Derniers commits : `0b29c01` ("Add clear grid action and stop
-> MAX when painting") puis `Add timeline snapshots and cycle detection`
-> (étape 17). **Les étapes 1–17 sont DONE** ; la prochaine extension est
-> l'export GIF/PNG, puis la CI et le packaging (voir « ÉTAPE EN COURS »).
+> reprendre. Derniers commits : `9c19ff0` ("Add timeline snapshots and cycle
+> detection", étape 17) puis l'enregistreur GIF (étape 18). **Les étapes 1–18
+> sont DONE** ; les prochaines extensions sont la CI GitHub Actions, le
+> chargement `.so` sous Linux et le packaging (voir « ÉTAPE EN COURS »).
 > L'état git doit être propre.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
@@ -331,8 +331,10 @@ Travail réalisé :
    ci-dessous.
 4. ~~Hash d'état + clone C, snapshots/timeline, détection de période et
    auto-pause.~~ **FAIT (étape 17)** : voir le résumé ci-dessous.
-5. **Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
-   ASan/packaging (PROCHAINE ÉTAPE).**
+5. ~~Export GIF animé (recorder sans dépendance).~~ **FAIT (étape 18)** :
+   voir le résumé ci-dessous.
+6. **CI GitHub Actions, chargement `.so` Linux, ASan/packaging
+   (PROCHAINE ÉTAPE).**
 
 ## ÉTAPE 15 — DONE (`4da5da2`)
 
@@ -479,13 +481,57 @@ Timeline, détection de cycles et auto-pause (extension hors PDF).
   History, réglage d'extinction, chip `PERIOD`.
 - Total Python : 43 tests verts ; C : `mingw32-make test` vert, zéro warning.
 
+## ÉTAPE 18 — DONE
+
+Enregistreur GIF autonome (extension hors PDF).
+
+### Encodeur (`gui/gif_writer.py`)
+
+- Écriture GIF89a complète sans dépendance : en-tête, table globale 3-3-2
+  (256 couleurs), extension NETSCAPE2.0, blocs d'images et trailer.
+- Compression LZW GIF (codes de 8 à 12 bits, clear code à saturation 4096,
+  blocs de 255 octets), frames écrites en flux avec `GifWriter`.
+- `write_gif()` pratique pour les tests ; palette `palette_332()` partagée.
+
+### Enregistreur (`gui/recorder.py`)
+
+- `Recorder` réduit la fenêtre à 640 px de large max, la quantifie via une
+  surface pygame 8 bits et pousse les indices dans le writer : mémoire
+  constante.
+- Cadence configurable (5–60 fps), durée (0,5–300 s), `add_frame` ignore les
+  appels trop rapprochés et finalise le fichier seul à l'expiration.
+- Gestion d'erreur : un échec d'écriture ferme proprement et remonte
+  l'exception à la GUI.
+
+### GUI (`gui/life_gui.py`)
+
+- Bouton `REC` dans la barre de transport (rouge quand actif) + raccourci `G`,
+  indicateur `REC Ns` dans l'en-tête, toasts de démarrage/fin.
+- Fichiers dans `recordings/life_AAAAMMJJ_HHMMSS.gif` (dossier ignoré par
+  git), capture après `flip()` dans `draw()`, arrêt silencieux à la
+  fermeture.
+- Onglet **Simulation** : cadence et durée cliquables (5/10/15/20/30/60 fps,
+  5/10/20/30/60 s), persistées dans `life_settings.json`.
+- Aide About + docstring + README mis à jour.
+
+### Tests
+
+- `tests/python/test_gif_writer.py` (4 cas) : palette 3-3-2, structure des
+  blocs et délais, décodage LZW aller-retour sur données aléatoires (courtes
+  et longues, reset de table), arguments invalides.
+- `tests/python/test_recorder_gui.py` (6 cas) : redimensionnement, cadence,
+  auto-stop, `elapsed/remaining`, touche `G`, bouton REC + capture pendant
+  `draw()`, échec d'écriture signalé.
+- Total Python : 53 tests verts ; C inchangé.
+
 ## État final du projet
 
-Les étapes 1 à 17 sont terminées. Le projet compile sans warning, tous les
+Les étapes 1 à 18 sont terminées. Le projet compile sans warning, tous les
 tests passent, la cible de performance est atteinte sur les motifs creux
 (~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne avec 20
 thèmes, 25 règles B/S prêtes à l'emploi, l'import/export RLE, l'édition à
-la souris avec undo/redo, la timeline et la détection de cycles.
+la souris avec undo/redo, la timeline, la détection de cycles et
+l'enregistrement GIF.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;

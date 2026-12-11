@@ -48,8 +48,8 @@ catalogue de motifs et la règle Life, aucun fichier n'est requis.
 
 L'interface est entièrement cliquable : barre de transport (lecture/pause,
 pas-à-pas, réinitialisation), curseur de vitesse logarithmique de 1 à
-1 000 000 gén./s, mode `MAX`, boutons de zoom et `FIT`, et une barre latérale
-défilante regroupant les motifs par catégorie.
+1 000 000 gén./s, mode `MAX`, bouton `REC`, boutons de zoom et `FIT`, et une
+barre latérale défilante regroupant les motifs par catégorie.
 
 | Touche / souris | Action |
 |---|---|
@@ -68,6 +68,7 @@ défilante regroupant les motifs par catégorie.
 | `C` | vide la grille (`Ctrl+Z` la restaure) |
 | `T` | capture un instantané dans la timeline |
 | `[` / `]` | recule / avance d'un instantané |
+| `G` | démarre / arrête un enregistrement GIF |
 | glisser-déposer | charge un fichier `.rle` ou `.sparse` |
 | `F1` / engrenage | ouvre les réglages |
 | Échap | quitter (ou fermer les réglages) |
@@ -85,7 +86,7 @@ persistant, organisé en cinq onglets :
   Day & Night, Seeds, Maze, Coral, Diamoeba, Replicator, etc.), champ
   personnalisé `B.../S...` validé par le moteur C, détection de cycles,
   timeline, pause automatique à l'extinction, prise en compte de la règle
-  des fichiers RLE.
+  des fichiers RLE, cadence et durée d'enregistrement GIF.
 - **Editing** : pinceau (1, 2, 4 ou 8 cellules), boutons Undo/Redo/Clear et
   rappel des raccourcis de peinture, avec un avertissement sur les traits
   fins (B3/S23 tue les cellules isolées).
@@ -198,6 +199,21 @@ si **Detect cycles and auto-pause** est actif, met la simulation en pause avec
 un toast. C'est immédiat pour un still life (période 1) ou un clignotant
 (période 2). Les empreintes sont oubliées dès que vous éditez, changez de
 règle, rechargez un motif ou restaurez un instantané.
+
+### Enregistrement GIF
+
+Le bouton `REC` de la barre de transport (ou la touche `G`) capture la
+fenêtre entière dans un GIF animé, sans dépendance externe : Pillow ou
+ffmpeg ne sont pas nécessaires, l'encodeur GIF89a est inclus dans
+`gui/gif_writer.py`. Les images sont réduites à 640 px de large au maximum,
+quantifiées sur une palette 3-3-2 (256 couleurs) et écrites au fil de l'eau,
+donc la mémoire reste constante quelle que soit la durée.
+
+L'onglet **Simulation** règle la cadence (5 à 60 images/s) et la durée ;
+à l'expiration, le fichier est finalisé automatiquement. Un second appui sur
+`REC` (ou `G`) arrête et sauvegarde immédiatement. Les fichiers vont dans
+`recordings/life_AAAAMMJJ_HHMMSS.gif` (dossier ignoré par git) et un
+indicateur `REC 12s` apparaît sous le titre pendant la capture.
 
 Options de développement : `--speed N` (débit initial), `--max` (démarrage en
 mode `MAX`), `--frames N` (quitte après N images) et `--screenshot f.png`
