@@ -18,11 +18,12 @@ SHARED_EXT  := .dll
 SHARED_LINK := -shared -Wl,--export-all-symbols
 PIC         :=
 LDLIBS      :=
+PYTHON      ?= python
 MKDIR       := mkdir $(subst /,\,$(BIN_DIR))
-RUN_TESTS   = $(foreach e,$(TEST_BINS),@echo RUN $(subst /,\,$(e)) && $(subst /,\,$(e)) || exit 1 & )@echo All tests passed.
 else
 EXE         :=
 UNAME_S     := $(shell uname -s)
+PYTHON      ?= python3
 ifeq ($(UNAME_S),Darwin)
 SHARED_EXT  := .dylib
 SHARED_LINK := -dynamiclib
@@ -34,7 +35,6 @@ LDLIBS      := -ldl
 endif
 PIC         := -fPIC
 MKDIR       := mkdir -p $(BIN_DIR)
-RUN_TESTS   = @set -e; for e in $(TEST_BINS); do echo "RUN $$e"; "$$e"; done; echo "All tests passed."
 endif
 
 # Library sources: everything in src/ except main.c (the CLI entry point)
@@ -50,6 +50,10 @@ LIB_SHARED := $(BIN_DIR)/liblife$(SHARED_EXT)
 # rule_highlife.c is a shared library, not a test executable: exclude it.
 TEST_SRCS := $(filter-out $(TEST_DIR)/rule_highlife.c,$(wildcard $(TEST_DIR)/*.c))
 TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BIN_DIR)/%$(EXE),$(TEST_SRCS))
+
+# Run the binaries through Python: the recipe is identical whether make uses
+# cmd.exe (local MinGW) or sh.exe (GitHub Actions Windows with Git for Windows).
+RUN_TESTS := $(PYTHON) tests/run_tests.py $(TEST_BINS)
 
 # Test rule library loaded dynamically by test_rule (HighLife B36/S23)
 RULE_SHARED := $(BIN_DIR)/rule_highlife$(SHARED_EXT)
