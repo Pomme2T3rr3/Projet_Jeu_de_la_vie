@@ -1,11 +1,11 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-11 (soir).** Lire ce fichier EN PREMIER pour
-> reprendre. Dernier commit fonctionnel : `cfeaa0d` ("Add mouse painting with
-> brush, undo/redo and save"), suivi du commit de documentation de l'étape 16.
-> L'état git doit être propre. **Les étapes 1–16 sont DONE** ; la prochaine
-> extension planifiée est la timeline / détection de période (voir
-> « ÉTAPE EN COURS »).
+> reprendre. Derniers commits : `0b29c01` ("Add clear grid action and stop
+> MAX when painting") puis `Add timeline snapshots and cycle detection`
+> (étape 17). **Les étapes 1–17 sont DONE** ; la prochaine extension est
+> l'export GIF/PNG, puis la CI et le packaging (voir « ÉTAPE EN COURS »).
+> L'état git doit être propre.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -329,10 +329,10 @@ Travail réalisé :
 3. ~~Édition à la souris : peindre/effacer, pinceau, pause auto, undo/redo,
    sauvegarde du motif édité.~~ **FAIT (étape 16)** : voir le résumé
    ci-dessous.
-4. **Hash d'état + clone C, snapshots/timeline, détection de période et
-   auto-pause (PROCHAINE ÉTAPE).**
-5. Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
-   ASan/packaging, README/PLAN à jour.
+4. ~~Hash d'état + clone C, snapshots/timeline, détection de période et
+   auto-pause.~~ **FAIT (étape 17)** : voir le résumé ci-dessous.
+5. **Export GIF/PNG (recorder), CI GitHub Actions, chargement `.so` Linux,
+   ASan/packaging (PROCHAINE ÉTAPE).**
 
 ## ÉTAPE 15 — DONE (`4da5da2`)
 
@@ -433,13 +433,59 @@ Correctifs livrés :
 - avertissement dans l'onglet Editing + README sur les traits fins et
   conseil d'utiliser un pinceau 2+ ou de progresser avec `S`.
 
+## ÉTAPE 17 — DONE
+
+Timeline, détection de cycles et auto-pause (extension hors PDF).
+
+### C
+
+- `chunk_store_hash` : XOR de `mix64(x, y)` sur toutes les cellules vivantes
+  + population, donc indépendant de l'ordre de la liste active ; NULL → 0.
+- `chunk_store_clone` : copie profonde (chunks indépendants, population et
+  liste active reconstruites) ; NULL → store vide.
+- `chunk_store_equal` : égalité exacte (population, clés, mots 64 bits).
+- Test `test_hash_clone_equal` dans `tests/test_chunks.c` : ordre d'insertion
+  indifférent, changement d'une cellule, clone indépendant qui évolue à
+  l'identique, cas NULL.
+
+### GUI (`gui/life_gui.py`)
+
+- **Snapshots** : clone automatique toutes les `TIMELINE_INTERVAL = 50`
+  générations (max 24, plus ancien libéré), seulement hors mode `MAX` et sous
+  100 000 cellules. `T` capture à la demande ; un snapshot de la même
+  génération est remplacé (rejeu d'une branche).
+- **Onglet History** (5e onglet) : boutons `SNAPSHOT NOW` et `CLEAR`, liste
+  triée du plus récent au plus ancien avec génération, population et empreinte
+  tronquée, statut du cycle, clic pour restaurer.
+- **Navigation** : `[` / `]` reculent / avancent d'un instantané sans
+  détruire le futur ; la restauration clone le snapshot et remet la
+  simulation en pause. `Ctrl+Z` reste réservé aux traits.
+- **Détection de cycles** : `check_cycle()` hache chaque lot avancé (pop ≤
+  200 000), mémorise au plus 1024 empreintes, et à la première répétition
+  affiche `PERIOD n` dans le HUD et met en pause si `cycle_detect` est actif
+  (toast). Le cache est vidé à l'édition, au changement de règle, au
+  chargement, au vidage et à la restauration.
+- **Extinction** : la pause respecte désormais `auto_pause_extinct` (le toast
+  reste affiché si la pause est désactivée).
+- **UI** : HUD à 5 chips (la chip `PERIOD` n'apparaît qu'en cas de cycle et
+  est omise si la largeur manque), aide About + docstring + README.
+
+### Tests
+
+- `tests/python/test_timeline_gui.py` (9 cas) : clignotant période 2,
+  still life période 1, détection désactivable, capture/restauration avec
+  clones indépendants et navigation avant/arrière, remplacement de branche,
+  capture automatique à l'intervalle, touche `T`, rendu + clic de l'onglet
+  History, réglage d'extinction, chip `PERIOD`.
+- Total Python : 43 tests verts ; C : `mingw32-make test` vert, zéro warning.
+
 ## État final du projet
 
-Les étapes 1 à 16 sont terminées. Le projet compile sans warning, tous les
+Les étapes 1 à 17 sont terminées. Le projet compile sans warning, tous les
 tests passent, la cible de performance est atteinte sur les motifs creux
 (~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne avec 20
-thèmes, 25 règles B/S prêtes à l'emploi, l'import/export RLE et l'édition à
-la souris avec undo/redo.
+thèmes, 25 règles B/S prêtes à l'emploi, l'import/export RLE, l'édition à
+la souris avec undo/redo, la timeline et la détection de cycles.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;

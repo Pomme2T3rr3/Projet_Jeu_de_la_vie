@@ -57,6 +57,7 @@ class RleGuiTests(unittest.TestCase):
 
     def tearDown(self):
         app = self.app
+        app.free_history()
         if app.cur:
             app.lib.chunk_store_free(app.cur)
             app.cur = None

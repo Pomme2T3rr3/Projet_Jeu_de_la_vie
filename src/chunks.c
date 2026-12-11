@@ -524,6 +524,86 @@ void chunk_store_for_each(const chunk_store *s,
     }
 }
 
+/* SplitMix64 finalizer: cheap avalanche for 64-bit keys. */
+static inline uint64_t mix64(uint64_t z)
+{
+    z += 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+uint64_t chunk_store_hash(const chunk_store *s)
+{
+    if (s == NULL) {
+        return 0;
+    }
+    /* XOR makes the result independent of the active-list order; the
+     * population is mixed in last so empty/occupied states never alias. */
+    uint64_t h = 0;
+    for (chunk *c = s->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        for (int w = 0; w < CHUNK_WORDS; w++) {
+            uint64_t word = c->words[w];
+            while (word != 0) {
+                int bit = __builtin_ctzll(word);
+                word &= word - 1;
+                int idx = w * 64 + bit;
+                int x = cx * CHUNK_CELLS + (idx & (CHUNK_CELLS - 1));
+                int y = cy * CHUNK_CELLS + (idx >> CHUNK_SHIFT);
+                uint64_t key = ((uint64_t)(uint32_t)x << 32) |
+                               (uint32_t)y;
+                h ^= mix64(key);
+            }
+        }
+    }
+    return mix64(h ^ mix64((uint64_t)s->population));
+}
+
+chunk_store *chunk_store_clone(const chunk_store *s)
+{
+    chunk_store *dst = chunk_store_new();
+    if (dst == NULL) {
+        return NULL;
+    }
+    if (s == NULL) {
+        return dst;
+    }
+    for (chunk *c = s->active; c != NULL; c = c->next) {
+        int cx = unpack_cx(c->key);
+        int cy = unpack_cy(c->key);
+        chunk *d = store_chunk_for(dst, cx, cy);
+        if (d == NULL) {
+            chunk_store_free(dst);
+            return NULL;
+        }
+        memcpy(d->words, c->words, sizeof(d->words));
+        d->popcount = c->popcount;
+        dst->population += c->popcount;
+        active_push(dst, d);
+    }
+    return dst;
+}
+
+int chunk_store_equal(const chunk_store *a, const chunk_store *b)
+{
+    if (a == b) {
+        return 1;
+    }
+    if (a == NULL || b == NULL || a->population != b->population) {
+        return 0;
+    }
+    for (chunk *c = a->active; c != NULL; c = c->next) {
+        chunk *d = table_find(b, c->key);
+        if (d == NULL || d->popcount != c->popcount ||
+            memcmp(c->words, d->words, sizeof(c->words)) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Empty a store completely: every chunk goes back to the pool, the hash
  * table is reset to all-NULL (tombstones dropped, count reset). Keeps
  * the table allocation so repeated resets stay cheap. */

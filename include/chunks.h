@@ -71,6 +71,20 @@ int chunk_store_active_chunks(const chunk_store *s);
 void chunk_store_for_each(const chunk_store *s,
                           void (*cb)(int x, int y, void *ctx), void *ctx);
 
+/* Order-independent 64-bit hash of the alive-cell set. Equal stores always
+ * hash equal; two different stores collide with probability 2^-64. The
+ * population is mixed in as well. NULL hashes to 0. Intended for cycle
+ * detection (compare the hash of successive generations). */
+uint64_t chunk_store_hash(const chunk_store *s);
+
+/* Deep copy of a store (same alive cells, independent allocations).
+ * Returns NULL on allocation failure; NULL clones as an empty store. */
+chunk_store *chunk_store_clone(const chunk_store *s);
+
+/* 1 when both stores hold exactly the same alive cells, 0 otherwise.
+ * Two NULL stores are considered equal. */
+int chunk_store_equal(const chunk_store *a, const chunk_store *b);
+
 /* Dump a rectangular region into a caller-provided byte buffer:
  * out[(y - y0) * w + (x - x0)] is 1 for an alive cell, 0 otherwise,
  * for every cell of the rectangle [x0, x0+w) x [y0, y0+h).

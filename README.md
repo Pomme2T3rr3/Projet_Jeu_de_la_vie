@@ -66,6 +66,8 @@ défilante regroupant les motifs par catégorie.
 | `Ctrl+Z` / `Ctrl+Y` | annuler / refaire un trait |
 | `Ctrl+S` | sauvegarde le motif édité |
 | `C` | vide la grille (`Ctrl+Z` la restaure) |
+| `T` | capture un instantané dans la timeline |
+| `[` / `]` | recule / avance d'un instantané |
 | glisser-déposer | charge un fichier `.rle` ou `.sparse` |
 | `F1` / engrenage | ouvre les réglages |
 | Échap | quitter (ou fermer les réglages) |
@@ -73,7 +75,7 @@ défilante regroupant les motifs par catégorie.
 ### Thèmes et réglages
 
 `F1` (ou l'engrenage de la barre latérale) ouvre un menu de réglages
-persistant, organisé en quatre onglets :
+persistant, organisé en cinq onglets :
 
 - **Appearance** : 20 thèmes (Midnight, Pure Black, Snow, Gruvbox, Catppuccin
   Mocha/Latte, Tokyo Night, Dracula, Nord, One Dark, Solarized Dark/Light,
@@ -83,11 +85,12 @@ persistant, organisé en quatre onglets :
   Day & Night, Seeds, Maze, Coral, Diamoeba, Replicator, etc.), champ
   personnalisé `B.../S...` validé par le moteur C, détection de cycles,
   timeline, pause automatique à l'extinction, prise en compte de la règle
-  des fichiers RLE (les options de timeline/cycles arrivent dans les phases
-  suivantes).
+  des fichiers RLE.
 - **Editing** : pinceau (1, 2, 4 ou 8 cellules), boutons Undo/Redo/Clear et
   rappel des raccourcis de peinture, avec un avertissement sur les traits
   fins (B3/S23 tue les cellules isolées).
+- **History** : instantanés de la grille (génération, population, empreinte),
+  capture manuelle, effacement, et restauration d'un état par clic.
 - **About** : raccourcis et version.
 
 Les changements sont appliqués immédiatement et enregistrés dans
@@ -95,7 +98,8 @@ Les changements sont appliqués immédiatement et enregistrés dans
 options). `--settings fichier.json` choisit un autre fichier et
 `--no-settings` désactive la persistance.
 
-Le HUD affiche la génération, la population, le débit mesuré et les fps.
+Le HUD affiche la génération, la population, le débit mesuré, les fps et,
+lorsqu'un cycle est reconnu, sa période.
 La vitesse cible est découplée du rendu : la simulation exécute des lots de
 générations via `chunk_store_step_n` pendant qu'une image est dessinée à
 ~60 fps ; une génération coûteuse ne bloque jamais l'interface plus d'une
@@ -173,6 +177,27 @@ survit, utilisez un pinceau plus épais (2, 4 ou 8) ou des formes pleines, et
 avancez pas à pas avec `S` pour observer les premières générations. Le mode
 `MAX` est automatiquement désactivé dès que vous peignez, sinon une seule
 image avalerait des centaines de générations.
+
+### Timeline et détection de cycles
+
+Quand l'option **Timeline snapshots** est active (par défaut), la GUI clone
+l'état complet toutes les 50 générations aux vitesses normales (pas en mode
+`MAX` ni quand un lot dépasse 50 générations), jusqu'à 24 instantanés (les
+plus anciens sont libérés). `T` capture immédiatement l'état courant. `[` remonte
+à l'instantané précédent et `]` redescend au suivant ; un clic sur une ligne
+de l'onglet **History** restaure directement cette génération. Un instantané
+est une copie indépendante : peindre après une restauration ne modifie pas
+l'instantané, et rejouer une portion déjà parcourue remplace l'ancienne
+branche. Les motifs de plus de 100 000 cellules ne sont pas clonés
+automatiquement (la capture manuelle affiche un message).
+
+La détection de cycles hache la grille à chaque lot de générations
+(`chunk_store_hash`, XOR indépendant de l'ordre) et mémorise les empreintes
+récentes. Dès qu'un état réapparaît, la GUI affiche `PERIOD n` dans le HUD et,
+si **Detect cycles and auto-pause** est actif, met la simulation en pause avec
+un toast. C'est immédiat pour un still life (période 1) ou un clignotant
+(période 2). Les empreintes sont oubliées dès que vous éditez, changez de
+règle, rechargez un motif ou restaurez un instantané.
 
 Options de développement : `--speed N` (débit initial), `--max` (démarrage en
 mode `MAX`), `--frames N` (quitte après N images) et `--screenshot f.png`

@@ -6,6 +6,7 @@
  *   - patterns spanning chunk boundaries
  *   - incremental population and active-chunk accounting
  *   - hash table correctness and resizing under load
+ *   - state hashing, cloning and equality
  *
  * Exit code 0 = all tests passed, 1 = failure.
  */
@@ -509,12 +510,93 @@ static void test_dump_rect(void)
     printf("test_dump_rect: OK\n");
 }
 
+static void test_hash_clone_equal(void)
+{
+    chunk_store *a = chunk_store_new();
+    chunk_store *b = chunk_store_new();
+    assert(a != NULL && b != NULL);
+
+    /* Empty stores are equal and share the same hash. */
+    assert(chunk_store_hash(a) == chunk_store_hash(b));
+    assert(chunk_store_equal(a, b));
+
+    /* Insertion order must not matter. */
+    const int cells[][2] = { {0, 0}, {1, 1}, {-20, 7}, {33, -44} };
+    const int order[] = {3, 1, 0, 2};
+    for (int i = 0; i < 4; i++) {
+        chunk_store_set(a, cells[i][0], cells[i][1], 1);
+    }
+    for (int i = 0; i < 4; i++) {
+        int j = order[i];
+        chunk_store_set(b, cells[j][0], cells[j][1], 1);
+    }
+    assert(chunk_store_equal(a, b));
+    assert(chunk_store_hash(a) == chunk_store_hash(b));
+
+    /* Different sets have different hashes. */
+    assert(chunk_store_hash(a) != 0);
+    chunk_store_set(b, 1000, 1000, 1);
+    assert(!chunk_store_equal(a, b));
+    assert(chunk_store_hash(a) != chunk_store_hash(b));
+    chunk_store_set(b, 1000, 1000, 0);
+
+    /* Clearing a cell changes the hash. */
+    uint64_t before = chunk_store_hash(a);
+    chunk_store_set(a, 0, 0, 0);
+    assert(chunk_store_hash(a) != before);
+    chunk_store_set(a, 0, 0, 1);
+
+    /* A clone is equal, has the same hash, and is fully independent. */
+    chunk_store *c = chunk_store_clone(a);
+    assert(c != NULL);
+    assert(chunk_store_population(c) == chunk_store_population(a));
+    assert(chunk_store_equal(a, c));
+    assert(chunk_store_hash(a) == chunk_store_hash(c));
+    chunk_store_set(c, 999, -999, 1);
+    assert(!chunk_store_equal(a, c));
+    chunk_store_set(c, 999, -999, 0);
+    chunk_store_set(a, 33, -44, 0);
+    assert(!chunk_store_equal(a, c));
+    chunk_store_set(a, 33, -44, 1);
+    assert(chunk_store_equal(a, c));
+
+    /* Both clones advance identically. */
+    chunk_store *a_next = chunk_store_new();
+    chunk_store *c_next = chunk_store_new();
+    assert(a_next != NULL && c_next != NULL);
+    chunk_store_step(a, a_next, NULL);
+    chunk_store_step(c, c_next, NULL);
+    assert(chunk_store_equal(a_next, c_next));
+    assert(chunk_store_hash(a_next) == chunk_store_hash(c_next));
+
+    /* NULL handling. */
+    assert(chunk_store_hash(NULL) == 0);
+    assert(chunk_store_equal(NULL, NULL));
+    assert(!chunk_store_equal(a, NULL));
+    assert(!chunk_store_equal(NULL, a));
+    chunk_store *fresh = chunk_store_new();
+    chunk_store *empty = chunk_store_clone(NULL);
+    assert(fresh != NULL && empty != NULL);
+    assert(chunk_store_population(empty) == 0);
+    assert(chunk_store_hash(empty) == chunk_store_hash(fresh));
+
+    chunk_store_free(fresh);
+    chunk_store_free(empty);
+    chunk_store_free(a_next);
+    chunk_store_free(c_next);
+    chunk_store_free(c);
+    chunk_store_free(a);
+    chunk_store_free(b);
+    printf("test_hash_clone_equal: OK\n");
+}
+
 int main(void)
 {
     test_set_get_basic();
     test_chunk_boundary_block();
     test_population_and_active();
     test_bulk_set_cells();
+    test_hash_clone_equal();
     test_hash_stress();
     test_step_still_life();
     test_step_blinker_period2();

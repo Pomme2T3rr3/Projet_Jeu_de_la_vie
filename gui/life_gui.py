@@ -20,6 +20,8 @@ Controls:
     Ctrl+Z / Ctrl+Y         undo / redo the last edit strokes
     Ctrl+S                  save the edited pattern
     C                       clear the grid (Ctrl+Z restores it)
+    T                       capture a timeline snapshot now
+    [ / ]                   rewind / forward to the previous / next snapshot
     wheel                   zoom around the cursor
     F / Home                fit the current pattern on screen
     Esc                     quit
@@ -73,6 +75,14 @@ class LifeBS(ctypes.Structure):
 # Signature of chunk_store_for_each's callback.
 FOREACH_CB = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int,
                               ctypes.c_void_p)
+
+# Timeline snapshots (one cloned store every N generations, capped) and
+# cycle detection limits (hashing is O(population), so skip large soups).
+TIMELINE_INTERVAL = 50
+TIMELINE_MAX = 24
+TIMELINE_POP_LIMIT = 100_000
+CYCLE_MAX_SAMPLES = 1024
+HASH_POP_LIMIT = 200_000
 
 
 def load_engine():
@@ -141,6 +151,12 @@ def load_engine():
     lib.chunk_store_for_each.restype = None
     lib.chunk_store_for_each.argtypes = [ctypes.c_void_p, FOREACH_CB,
                                          ctypes.c_void_p]
+    lib.chunk_store_hash.restype = ctypes.c_uint64
+    lib.chunk_store_hash.argtypes = [ctypes.c_void_p]
+    lib.chunk_store_clone.restype = ctypes.c_void_p
+    lib.chunk_store_clone.argtypes = [ctypes.c_void_p]
+    lib.chunk_store_equal.restype = ctypes.c_int
+    lib.chunk_store_equal.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.pattern_load.restype = ctypes.c_int
     lib.pattern_load.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
     lib.pattern_save_sparse.restype = ctypes.c_int
@@ -397,6 +413,17 @@ class App:
         self.rule_label = rule_presets.label_for(self.rule_spec)
         self.rule_edit = self.rule_spec
         self.rule_edit_active = False
+
+        # Timeline snapshots (cloned stores) and cycle detection. Hashes are
+        # only kept, not states, so recognition costs one clone per interval.
+        self.timeline = []
+        self.last_snapshot_gen = 0
+        self.cycle_seen = {}
+        self._cycle_order = []
+        self._cycle_last_gen = -1
+        self.detected_period = 0
+        self.cycle_reported = False
+
         if self.rule_path:
             self.rule_mod = lib.rule_module_open(
                 os.fsencode(self.rule_path))
@@ -709,6 +736,9 @@ class App:
         if running is not None:
             self.running = running
         self.max_batch = 100
+        self.clear_history()
+        self.clear_cycle()
+        self.snapshot_state(force=True)
         self.center_bbox(bb, fit=True)
         self.toast("Loaded %s" % name)
         self.save_settings()
@@ -754,6 +784,15 @@ class App:
             return 0
         self.cur, self.nxt = a.value, b.value
         self.generation += done
+        # Fast-forward modes clone too often to be useful: automatic
+        # snapshots only run when a frame advances a reasonable batch.
+        if (not self.max_mode and done <= TIMELINE_INTERVAL and
+                self.settings.get("timeline", True) and
+                self.generation - self.last_snapshot_gen >=
+                TIMELINE_INTERVAL):
+            self.snapshot_state()
+        if self.settings.get("cycle_detect", True):
+            self.check_cycle()
         if self.end is not None and self.generation >= self.end:
             self.finish()
         return done
@@ -833,6 +872,7 @@ class App:
         self.done = False
         self.extinct_reported = False
         self.redo_stack.clear()
+        self.clear_cycle()
         # In MAX mode one frame advances hundreds of generations, so a small
         # drawing would die before the user could see it. Painting implies
         # watching the result: fall back to the configured speed.
@@ -904,6 +944,7 @@ class App:
         self.redo_stack.append(edits)
         self.running = False
         self.done = False
+        self.clear_cycle()
         self.toast("Undo - %d cells" % len(edits), 1.6)
 
     def redo_edit(self):
@@ -918,6 +959,7 @@ class App:
             del self.undo_stack[0]
         self.running = False
         self.done = False
+        self.clear_cycle()
         self.toast("Redo - %d cells" % len(edits), 1.6)
 
     def clear_grid(self):
@@ -943,7 +985,153 @@ class App:
         self.running = False
         self.extinct_reported = False
         self.accumulator = 0.0
+        self.last_snapshot_gen = 0
+        self.clear_cycle()
         self.toast("Grid cleared - Ctrl+Z restores %d cells" % len(cells), 3)
+
+    # -- timeline and cycle detection -----------------------------------
+
+    def clear_cycle(self):
+        """Forget the hashes of previous generations."""
+        self.cycle_seen.clear()
+        self._cycle_order = []
+        self._cycle_last_gen = -1
+        self.detected_period = 0
+        self.cycle_reported = False
+
+    def free_history(self):
+        """Release every cloned snapshot without touching the live store."""
+        for snap in self.timeline:
+            self.lib.chunk_store_free(snap["store"])
+        self.timeline = []
+
+    def clear_history(self):
+        self.free_history()
+        self.last_snapshot_gen = self.generation
+
+    def snapshot_state(self, force=False):
+        """Clone the live state into the timeline; return True on success."""
+        if not self.cur:
+            return False
+        if not force and not self.settings.get("timeline", True):
+            return False
+        if max(0, self.generation - self.last_snapshot_gen) < (
+                TIMELINE_INTERVAL) and not force:
+            return False
+        pop = self.lib.chunk_store_population(self.cur)
+        if pop > TIMELINE_POP_LIMIT:
+            if force:
+                self.toast("Pattern too large for a snapshot (%s cells)"
+                           % fmt_int(pop), 3)
+            self.last_snapshot_gen = self.generation
+            return False
+        store = self.lib.chunk_store_clone(self.cur)
+        if not store:
+            return False
+        existing = next((s for s in self.timeline
+                         if s["generation"] == self.generation), None)
+        if existing is not None:
+            # Re-running over a rewound generation replaces the old branch.
+            self.lib.chunk_store_free(existing["store"])
+            self.timeline.remove(existing)
+        h = (self.lib.chunk_store_hash(self.cur)
+             if pop <= HASH_POP_LIMIT else 0)
+        self.timeline.append({"generation": self.generation,
+                              "store": store, "pop": pop, "hash": h})
+        self.timeline.sort(key=lambda s: s["generation"])
+        while len(self.timeline) > TIMELINE_MAX:
+            old = self.timeline.pop(0)
+            self.lib.chunk_store_free(old["store"])
+        self.last_snapshot_gen = self.generation
+        return True
+
+    def restore_snapshot(self, index):
+        """Load a snapshot into the live stores (future ones are kept)."""
+        if index < 0 or index >= len(self.timeline):
+            return False
+        snap = self.timeline[index]
+        cur = self.lib.chunk_store_clone(snap["store"])
+        nxt = self.lib.chunk_store_new()
+        if not cur or not nxt:
+            if cur:
+                self.lib.chunk_store_free(cur)
+            if nxt:
+                self.lib.chunk_store_free(nxt)
+            self.toast("Out of memory", 3)
+            return False
+        if self.cur:
+            self.lib.chunk_store_free(self.cur)
+        if self.nxt:
+            self.lib.chunk_store_free(self.nxt)
+        self.cur, self.nxt = cur, nxt
+        self.generation = snap["generation"]
+        self.last_snapshot_gen = self.generation
+        self.done = False
+        self.running = False
+        self.extinct_reported = False
+        self.accumulator = 0.0
+        self.clear_cycle()
+        self.toast("Restored generation %s (%s cells) - ] goes forward"
+                   % (fmt_int(snap["generation"]), fmt_int(snap["pop"])), 2.6)
+        return True
+
+    def step_snapshot(self, direction):
+        """Rewind to the previous / next snapshot around the current gen."""
+        if not self.timeline:
+            self.toast("No snapshots yet - press T to capture one", 2.4)
+            return
+        gen = self.generation
+        if direction < 0:
+            older = [i for i, s in enumerate(self.timeline)
+                     if s["generation"] < gen]
+            if older:
+                self.restore_snapshot(max(older))
+            else:
+                self.toast("Already at the oldest snapshot", 1.8)
+        else:
+            newer = [i for i, s in enumerate(self.timeline)
+                     if s["generation"] > gen]
+            if newer:
+                self.restore_snapshot(min(newer))
+            else:
+                self.toast("Already at the newest snapshot", 1.8)
+
+    def check_cycle(self):
+        """Hash the state and pause when a generation repeats exactly."""
+        if not self.cur or not self.settings.get("cycle_detect", True):
+            return
+        if self.generation == self._cycle_last_gen:
+            return
+        self._cycle_last_gen = self.generation
+        pop = self.lib.chunk_store_population(self.cur)
+        if pop == 0 or pop > HASH_POP_LIMIT:
+            return
+        h = self.lib.chunk_store_hash(self.cur)
+        prev = self.cycle_seen.get(h)
+        if prev is not None and self.generation > prev:
+            self.detected_period = self.generation - prev
+            self.cycle_seen[h] = self.generation
+            self._cycle_order.append((self.generation, h))
+            if not self.cycle_reported:
+                self.cycle_reported = True
+                if self.running:
+                    self.running = False
+                    self.toast("Cycle detected: period %d at generation %s"
+                               " - paused"
+                               % (self.detected_period,
+                                  fmt_int(self.generation)), 4)
+                else:
+                    self.toast("Cycle detected: period %d"
+                               % self.detected_period, 3)
+            return
+        self.cycle_seen[h] = self.generation
+        self._cycle_order.append((self.generation, h))
+        if len(self._cycle_order) > CYCLE_MAX_SAMPLES:
+            # Forget the oldest sample so both structures stay bounded;
+            # a hash re-seen later keeps its newer generation mapping.
+            old_gen, old_hash = self._cycle_order.pop(0)
+            if self.cycle_seen.get(old_hash) == old_gen:
+                del self.cycle_seen[old_hash]
 
     # -- view -----------------------------------------------------------
 
@@ -1060,6 +1248,7 @@ class App:
         self.rule_edit = self.rule_spec
         self.rule_edit_active = False
         self.settings["last_rule"] = self.rule_spec
+        self.clear_cycle()
         if save:
             self.save_settings()
             self.toast("Rule: %s" % self.rule_label, 2.2)
@@ -1092,6 +1281,8 @@ class App:
         self.settings[key] = not bool(self.settings[key])
         if key == "animations" and not self.settings[key]:
             self._hover_amt.clear()
+        if key == "cycle_detect" and not self.settings[key]:
+            self.clear_cycle()
         self.save_settings()
         self.layout()
 
@@ -1275,10 +1466,10 @@ class App:
                                    "value": None})
         tab_y = modal.y + 70
         gap = 8
-        tab_w = min(124, (modal.w - 40 - gap * 3) // 4)
+        tab_w = min(140, (modal.w - 40 - gap * 4) // 5)
         self.settings_tabs = []
         for index, name in enumerate(("Appearance", "Simulation", "Editing",
-                                      "About")):
+                                      "History", "About")):
             r = pygame.Rect(modal.x + 20 + index * (tab_w + gap), tab_y,
                             tab_w, 32)
             self.settings_tabs.append((r, name))
@@ -1382,6 +1573,30 @@ class App:
                                            "kind": "edit_action",
                                            "value": action})
             self.settings_scroll_max = max(0, content_h - content.h)
+        elif tab == "History":
+            rows = len(self.timeline)
+            content_h = 6 + 46 + max(1, rows) * 46 + 10
+            self.settings_scroll = clamp(
+                self.settings_scroll, 0, max(0, content_h - content.h))
+            ty = content.y + 6 - self.settings_scroll
+            capture = pygame.Rect(content.x, ty, 150, 32)
+            clear = pygame.Rect(content.x + 158, ty, 90, 32)
+            self.settings_hits.append({"rect": capture,
+                                       "kind": "history_action",
+                                       "value": "capture"})
+            self.settings_hits.append({"rect": clear,
+                                       "kind": "history_action",
+                                       "value": "clear"})
+            ty += 46
+            if rows:
+                for index in range(rows - 1, -1, -1):
+                    r = pygame.Rect(content.x, ty, content.w, 42)
+                    self.settings_hits.append({"rect": r,
+                                               "kind": "snapshot",
+                                               "value": index})
+                    ty += 46
+            else:
+                ty += 26
         else:
             self.settings_scroll_max = 0
             self.settings_scroll = 0.0
@@ -1516,7 +1731,8 @@ class App:
             if key == pygame.K_ESCAPE or key == pygame.K_F1:
                 self.close_settings()
             elif key == pygame.K_TAB:
-                names = ["Appearance", "Simulation", "Editing", "About"]
+                names = ["Appearance", "Simulation", "Editing", "History",
+                         "About"]
                 index = (names.index(self.settings_tab) + 1) % len(names)
                 self.settings_tab = names[index]
                 self.settings_scroll = 0.0
@@ -1556,6 +1772,16 @@ class App:
             self.change_speed(2.0)
         elif key in (pygame.K_MINUS, pygame.K_KP_MINUS):
             self.change_speed(0.5)
+        elif key == pygame.K_t:
+            if self.snapshot_state(force=True):
+                self.toast("Snapshot at generation %s"
+                           % fmt_int(self.generation), 2)
+            else:
+                self.toast("Cannot snapshot this state", 2.4)
+        elif key == pygame.K_LEFTBRACKET:
+            self.step_snapshot(-1)
+        elif key == pygame.K_RIGHTBRACKET:
+            self.step_snapshot(1)
         elif key == pygame.K_LEFT:
             self.cam_x -= 50 / self.zoom
         elif key == pygame.K_RIGHT:
@@ -1650,6 +1876,22 @@ class App:
             elif kind == "sim_row":
                 if self.settings_content.colliderect(rect):
                     self.toggle_setting(value)
+            elif kind == "history_action":
+                if self.settings_content.colliderect(rect):
+                    if value == "capture":
+                        if self.snapshot_state(force=True):
+                            self.toast("Snapshot at generation %s"
+                                       % fmt_int(self.generation), 2)
+                        else:
+                            self.toast("Cannot snapshot this state", 2.4)
+                    else:
+                        self.clear_history()
+                        self.toast("History cleared", 2)
+                    self.layout()
+            elif kind == "snapshot":
+                if self.settings_content.colliderect(rect):
+                    self.restore_snapshot(int(value))
+                    self.layout()
             elif kind == "rule_preset":
                 if self.settings_content.colliderect(rect):
                     self.set_bs_rule(rule_presets.BY_NAME[value])
@@ -1738,8 +1980,11 @@ class App:
         pop = self.lib.chunk_store_population(self.cur)
         if pop == 0 and not self.extinct_reported and self.generation > 0:
             self.extinct_reported = True
-            self.running = False
-            self.toast("Population extinct - press R to reset", 4)
+            if self.settings.get("auto_pause_extinct", True):
+                self.running = False
+                self.toast("Population extinct - press R to reset", 4)
+            else:
+                self.toast("Population extinct", 2.4)
 
     def run_batch(self, n):
         """Advance n generations and refresh the cost-per-generation EMA."""
@@ -1860,10 +2105,14 @@ class App:
             ("RATE", "%s/s" % fmt_rate(rate)),
             ("FPS", "%d" % round(self.clock.get_fps())),
         ]
+        if self.detected_period:
+            chips.append(("PERIOD", "%d" % self.detected_period))
         right = rect.right - 18
         for label, value in reversed(chips):
             w = max(74, 16 + f["small"].size(label)[0] +
                     8 + f["body_b"].size(value)[0])
+            if right - w < rect.x + 260:  # keep room for the title
+                break
             chip = pygame.Rect(right - w, rect.y + 12, w, 42)
             pygame.draw.rect(self.screen, C.panel2, chip,
                              border_radius=10)
@@ -2215,6 +2464,8 @@ class App:
             self.draw_settings_simulation()
         elif self.settings_tab == "Editing":
             self.draw_settings_editing()
+        elif self.settings_tab == "History":
+            self.draw_settings_history()
         else:
             self.draw_settings_about()
         self.screen.set_clip(old_clip)
@@ -2459,6 +2710,69 @@ class App:
             self.text(f["small"], line, C.muted, (content.x, y))
             y += 22
 
+    def draw_settings_history(self):
+        content = self.settings_content
+        f = self.fonts
+        scroll = self.settings_scroll
+        buttons = {}
+        for hit in self.settings_hits:
+            if hit["kind"] == "history_action":
+                rect = hit["rect"]
+                buttons[hit["value"]] = rect
+                hover = rect.collidepoint(self.hover_pos)
+                pygame.draw.rect(self.screen,
+                                 C.hover if hover else C.panel2, rect,
+                                 border_radius=8)
+                pygame.draw.rect(self.screen, C.border, rect, width=1,
+                                 border_radius=8)
+                label = ("SNAPSHOT NOW" if hit["value"] == "capture"
+                         else "CLEAR")
+                self.text(f["small"], label, C.text, rect.center, "center")
+        if "capture" in buttons:
+            if not self.settings.get("cycle_detect", True):
+                status = "Cycle detection off"
+            elif self.detected_period:
+                status = "Period %d detected" % self.detected_period
+            else:
+                status = "Watching for cycles"
+            self.text(f["small"], status, C.muted,
+                      (buttons["clear"].right + 16,
+                       buttons["capture"].centery), "midleft")
+
+        rows = [h for h in self.settings_hits if h["kind"] == "snapshot"]
+        if not rows:
+            self.text(f["small"],
+                      "No snapshots yet - they are captured every %d"
+                      " generations." % TIMELINE_INTERVAL,
+                      C.faint, (content.x, content.y + 58 - scroll))
+        for hit in rows:
+            rect = hit["rect"]
+            if not content.colliderect(rect):
+                continue
+            snap = self.timeline[int(hit["value"])]
+            current = snap["generation"] == self.generation
+            hover = rect.collidepoint(self.hover_pos)
+            fill = C.accent_dim if current else (
+                C.hover if hover else C.panel2)
+            border = C.accent if current else C.border
+            pygame.draw.rect(self.screen, fill, rect, border_radius=8)
+            pygame.draw.rect(self.screen, border, rect, width=1,
+                             border_radius=8)
+            self.text(f["body_b"], "GEN %s" % fmt_int(snap["generation"]),
+                      C.accent if current else C.text,
+                      (rect.x + 12, rect.y + 7))
+            hashed = ("hash %08x" % (snap["hash"] & 0xFFFFFFFF)
+                      if snap["hash"] else "hash not sampled")
+            self.text(f["small"], "%s cells  ·  %s"
+                      % (fmt_int(snap["pop"]), hashed), C.faint,
+                      (rect.x + 12, rect.y + 23))
+            delta = self.generation - snap["generation"]
+            tag = "CURRENT" if current else (
+                "%s gens back" % fmt_int(delta) if delta > 0
+                else "%s gens ahead" % fmt_int(-delta))
+            self.text(f["small"], tag, C.muted,
+                      (rect.right - 12, rect.centery), "midright")
+
     def draw_settings_about(self):
         content = self.settings_content
         f = self.fonts
@@ -2488,6 +2802,8 @@ class App:
             ("Ctrl+S                  save the pattern", C.text,
              f["small"], 0),
             ("C                        clear the grid", C.text,
+             f["small"], 0),
+            ("T / [ / ]                snapshot / rewind / forward", C.text,
              f["small"], 0),
             ("F                        fit the pattern", C.text,
              f["small"], 0),
@@ -2553,6 +2869,7 @@ class App:
             self.save_settings()
             if self.rule_mod:
                 self.lib.rule_module_close(self.rule_mod)
+            self.free_history()
             if self.cur:
                 self.lib.chunk_store_free(self.cur)
             if self.nxt:

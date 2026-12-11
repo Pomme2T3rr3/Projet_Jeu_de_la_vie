@@ -60,6 +60,8 @@ class EditGuiTests(unittest.TestCase):
         app.done = False
         app.generation = 0
         # Start every test from an empty store.
+        app.free_history()
+        app.clear_cycle()
         cur, nxt = app.new_stores()
         app.lib.chunk_store_free(app.cur)
         app.lib.chunk_store_free(app.nxt)
@@ -69,6 +71,7 @@ class EditGuiTests(unittest.TestCase):
 
     def tearDown(self):
         app = self.app
+        app.free_history()
         if app.cur:
             app.lib.chunk_store_free(app.cur)
             app.cur = None
