@@ -412,6 +412,39 @@ void chunk_store_set(chunk_store *s, int x, int y, int alive)
     }
 }
 
+long chunk_store_set_cells(chunk_store *s, const int *cells, long n)
+{
+    if (s == NULL || cells == NULL || n <= 0) {
+        return 0;
+    }
+    long added = 0;
+    for (long i = 0; i < n; i++) {
+        int x = cells[2 * i];
+        int y = cells[2 * i + 1];
+        int cx = floor_div16(x);
+        int cy = floor_div16(y);
+        int bx = mod16(x);
+        int by = mod16(y);
+        int idx = by * CHUNK_CELLS + bx;
+        uint64_t mask = (uint64_t)1 << (idx & 63);
+
+        chunk *c = store_chunk_for(s, cx, cy);
+        if (c == NULL) {
+            return -1; /* out of memory: surface a partial load */
+        }
+        if ((c->words[idx >> 6] & mask) == 0) {
+            c->words[idx >> 6] |= mask;
+            c->popcount++;
+            s->population++;
+            if (c->popcount == 1) {
+                active_push(s, c);
+            }
+            added++;
+        }
+    }
+    return added;
+}
+
 long chunk_store_population(const chunk_store *s)
 {
     return s != NULL ? s->population : 0;

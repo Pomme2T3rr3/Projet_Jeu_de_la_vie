@@ -29,6 +29,15 @@ int chunk_store_get(const chunk_store *s, int x, int y);
 /* Write a cell (alive: 0 or 1). Any integer coordinates. */
 void chunk_store_set(chunk_store *s, int x, int y, int alive);
 
+/* Set many cells alive in one call. `cells` holds 2*n ints laid out as
+ * x0, y0, x1, y1, ... (the flat layout produced by an RLE/pattern
+ * parser). Equivalent to n calls to chunk_store_set(..., 1), but the
+ * per-call overhead is paid once. Duplicate cells are harmless.
+ * Returns the number of cells that changed from dead to alive, 0 for
+ * invalid arguments or n <= 0, or -1 if a chunk allocation fails (the
+ * store may then hold a partial load). */
+long chunk_store_set_cells(chunk_store *s, const int *cells, long n);
+
 /* Total number of alive cells, maintained incrementally. */
 long chunk_store_population(const chunk_store *s);
 

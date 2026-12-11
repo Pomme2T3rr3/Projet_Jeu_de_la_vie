@@ -117,6 +117,66 @@ static void test_population_and_active(void)
     printf("test_population_and_active: OK\n");
 }
 
+static void test_bulk_set_cells(void)
+{
+    /* Bulk loading must match individual sets: duplicates count once,
+     * negative coordinates work, and only dead->alive transitions are
+     * reported. */
+    chunk_store *s = chunk_store_new();
+    assert(s != NULL);
+
+    const int cells[] = {
+        -1, -1,  0, 0,  1, 1,  5, -20,
+        -1, -1,  0, 0, /* duplicates */
+        100, 100, -100, -100
+    };
+    long n = (long)(sizeof(cells) / sizeof(cells[0])) / 2;
+    assert(chunk_store_set_cells(s, cells, n) == 6);
+    assert(chunk_store_population(s) == 6);
+    assert(chunk_store_get(s, -1, -1) == 1);
+    assert(chunk_store_get(s, 0, 0) == 1);
+    assert(chunk_store_get(s, 1, 1) == 1);
+    assert(chunk_store_get(s, 5, -20) == 1);
+    assert(chunk_store_get(s, 100, 100) == 1);
+    assert(chunk_store_get(s, -100, -100) == 1);
+    assert(chunk_store_get(s, 2, 2) == 0);
+
+    /* Re-loading the same cells adds nothing. */
+    assert(chunk_store_set_cells(s, cells, n) == 0);
+    assert(chunk_store_population(s) == 6);
+
+    /* Invalid arguments are harmless no-ops. */
+    assert(chunk_store_set_cells(NULL, cells, n) == 0);
+    assert(chunk_store_set_cells(s, NULL, n) == 0);
+    assert(chunk_store_set_cells(s, cells, 0) == 0);
+    assert(chunk_store_population(s) == 6);
+
+    /* Equivalence with individual sets over a larger batch. */
+    chunk_store *a = chunk_store_new();
+    chunk_store *b = chunk_store_new();
+    assert(a != NULL && b != NULL);
+    enum { k = 3000 };
+    int *big = malloc((size_t)k * 2 * sizeof(int));
+    assert(big != NULL);
+    for (int i = 0; i < k; i++) {
+        big[2 * i] = i * 37 - 6000;
+        big[2 * i + 1] = i * 19 - 3000;
+        chunk_store_set(a, big[2 * i], big[2 * i + 1], 1);
+    }
+    assert(chunk_store_set_cells(b, big, k) == chunk_store_population(a));
+    assert(chunk_store_population(b) == chunk_store_population(a));
+    assert(chunk_store_active_chunks(b) == chunk_store_active_chunks(a));
+    for (int i = 0; i < k; i++) {
+        assert(chunk_store_get(b, big[2 * i], big[2 * i + 1]) == 1);
+    }
+
+    free(big);
+    chunk_store_free(a);
+    chunk_store_free(b);
+    chunk_store_free(s);
+    printf("test_bulk_set_cells: OK\n");
+}
+
 static void test_hash_stress(void)
 {
     /* Deterministic pseudo-random scatter over a 2000x2000 region,
@@ -454,6 +514,7 @@ int main(void)
     test_set_get_basic();
     test_chunk_boundary_block();
     test_population_and_active();
+    test_bulk_set_cells();
     test_hash_stress();
     test_step_still_life();
     test_step_blinker_period2();
