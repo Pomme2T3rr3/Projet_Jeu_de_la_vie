@@ -89,10 +89,22 @@ RECORD_FPS_CHOICES = (5, 10, 15, 20, 30, 60)
 RECORD_SECONDS_CHOICES = (5, 10, 20, 30, 60)
 
 
+def app_root():
+    """Directory for settings, saves and recordings.
+
+    In a PyInstaller bundle the executable directory is writable, while the
+    read-only data (patterns, liblife) lives in ``sys._MEIPASS``. During
+    development both are the project root.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.dirname(here)
+
+
 def load_engine():
     """Locate the shared library and declare every prototype used here."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    root = os.path.dirname(here)
+    root = app_root()
     suffixes = (".dll",) if sys.platform == "win32" else (
         (".dylib", ".so") if sys.platform == "darwin" else (".so", ".dll"))
     bases = []
@@ -285,6 +297,11 @@ def make_icon():
 def read_catalog(root):
     """Load patterns/catalog.txt, falling back to a directory scan."""
     patterns_dir = os.path.join(root, "patterns")
+    if not os.path.isdir(patterns_dir) and getattr(sys, "frozen", False):
+        # One-folder bundles keep the read-only patterns in _internal/.
+        bundled = os.path.join(getattr(sys, "_MEIPASS", ""), "patterns")
+        if os.path.isdir(bundled):
+            patterns_dir = bundled
     entries = []
     catalog = os.path.join(patterns_dir, "catalog.txt")
     if os.path.exists(catalog):

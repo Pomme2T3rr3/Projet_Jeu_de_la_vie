@@ -63,3 +63,7 @@ __pycache__/
 life_settings.json
 exports/
 recordings/
+
+# PyInstaller bundle
+build/
+dist/

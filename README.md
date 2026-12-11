@@ -34,6 +34,7 @@ make all             # Linux / macOS : bin/life + bin/liblife.{so,dylib}
 | `make test_san` | tests C sous ASan/UBSan (Linux/macOS, arbre `bin/san`) |
 | `make py_test PYTHON=python` | tests Python headless |
 | `make bench` | harnais de performance (facultatif) |
+| `make bundle` | bundle PyInstaller dans `dist/GameOfLife/` (optionnel) |
 | `make clean` | supprime les artefacts de `bin/` |
 
 Toute la compilation se fait avec `-Wall -Wextra` et doit rester sans
@@ -46,6 +47,22 @@ La CI GitHub Actions (`.github/workflows/ci.yml`) compile et lance les
 suites C et Python sur Ubuntu et Windows à chaque push et pull request,
 plus une tâche Ubuntu dédiée à ASan/UBSan (fuites mémoire et
 comportements indéfinis).
+
+### Empaquetage (optionnel)
+
+Pour distribuer la GUI sans Python ni MinGW installés :
+
+```powershell
+python -m pip install pyinstaller
+mingw32-make bundle        # ou make bundle
+```
+
+Le dossier `dist/GameOfLife/` contient `GameOfLife.exe` (ou `GameOfLife`),
+`_internal/bin/liblife.dll` et `_internal/patterns/`. L'exécutable se lance
+depuis n'importe quel répertoire : les motifs viennent du bundle et les
+fichiers modifiables (`life_settings.json`, `save=`, `recordings/`,
+`exports/`) sont créés à côté de l'exécutable. Un dossier `patterns/`
+placé à côté de l'exécutable est prioritaire sur celui du bundle.
 
 ## Lancement
 

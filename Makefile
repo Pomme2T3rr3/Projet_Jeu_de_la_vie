@@ -56,7 +56,7 @@ RULE_SHARED := $(BIN_DIR)/rule_highlife$(SHARED_EXT)
 
 BENCH     := $(BIN_DIR)/bench$(EXE)
 
-.PHONY: all test test_san py_test clean bench
+.PHONY: all test test_san py_test clean bench bundle
 
 all: $(TARGET) $(LIB_SHARED)
 
@@ -121,6 +121,13 @@ PYTHON ?= python
 
 py_test:
 	$(PYTHON) -m unittest discover -s tests/python -v
+
+# Optional PyInstaller one-folder bundle (install it first:
+#   python -m pip install pyinstaller). Output: dist/GameOfLife/.
+PYINSTALLER ?= pyinstaller
+
+bundle: $(LIB_SHARED)
+	$(PYINSTALLER) --noconfirm --clean packaging/life_gui.spec
 
 $(BIN_DIR):
 	$(MKDIR)

@@ -2,9 +2,10 @@
 
 > **Checkpoint du 2026-12-11 (soir).** Lire ce fichier EN PREMIER pour
 > reprendre. Derniers commits : enregistreur GIF (étape 18), portabilité
-> POSIX + CI (étape 19), ASan/UBSan (étape 20). **Les étapes 1–20 sont
-> DONE** ; la seule extension restante est le packaging PyInstaller
-> (optionnel). L'état git doit être propre.
+> POSIX + CI (étape 19), ASan/UBSan (étape 20), bundle PyInstaller
+> (étape 21). **Les étapes 1–21 sont DONE** ; il ne reste que des
+> extensions optionnelles (benchmark/profiling, SIMD AVX2). L'état git doit
+> être propre.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -335,7 +336,8 @@ Travail réalisé :
 6. ~~CI GitHub Actions, chargement `.so` Linux.~~ **FAIT (étape 19)** :
    voir le résumé ci-dessous.
 7. ~~ASan/UBSan en CI.~~ **FAIT (étape 20)** : voir le résumé ci-dessous.
-8. **Packaging PyInstaller (PROCHAINE ÉTAPE, optionnelle).**
+8. ~~Packaging PyInstaller.~~ **FAIT (étape 21)** : voir le résumé
+   ci-dessous.
 
 ## ÉTAPE 15 — DONE (`4da5da2`)
 
@@ -600,19 +602,52 @@ ASan/UBSan (fuites mémoire et comportements indéfinis) en local et en CI.
 - L'exécution réelle d'ASan/UBSan aura lieu dans le job GitHub (pas de
   toolchain POSIX local).
 
+## ÉTAPE 21 — DONE
+
+Packaging PyInstaller one-folder (extension optionnelle).
+
+### GUI (`gui/life_gui.py`)
+
+- `app_root()` : dossier de l'exécutable si `sys.frozen`, sinon racine du
+  projet. Sert aux réglages, sauvegardes et enregistrements (donc jamais
+  dans `_internal/`, en lecture seule).
+- `load_engine()` garde `sys._MEIPASS` en tête de recherche (bibliothèque
+  embarquée) et `read_catalog()` retombe sur `_MEIPASS/patterns` ; un
+  dossier `patterns/` à côté de l'exécutable reste prioritaire.
+
+### Packaging
+
+- `packaging/life_gui.spec` : bundle one-folder `GameOfLife`,
+  `console=False`, inclut `bin/liblife.{dll,so,dylib}` et `patterns/`,
+  échoue explicitement si la bibliothèque n'a pas été compilée.
+- `make bundle` / `mingw32-make bundle` (dépend de `$(LIB_SHARED)`,
+  `PYINSTALLER` surchargeable) ; `build/` et `dist/` ignorés par git.
+- README : installation de PyInstaller, contenu du bundle, chemins
+  modifiables à côté de l'exécutable.
+
+### Tests
+
+- `tests/python/test_packaging.py` (4 cas) : `app_root()` en développement
+  et en mode gelé, catalogue lu dans `_MEIPASS`, priorité du catalogue
+  local. Total Python : 57 tests verts.
+- Bundle Windows réellement construit puis testé en headless :
+  `GameOfLife.exe --pattern blinker --screenshot …` (exit 0, rendu et
+  détection de période) et `--pattern boat` en RLE (exit 0) ;
+  `life_settings.json` créé à côté de l'exécutable.
+
 ## État final du projet
 
-Les étapes 1 à 20 sont terminées. Le projet compile sans warning sous MinGW
+Les étapes 1 à 21 sont terminées. Le projet compile sans warning sous MinGW
 et POSIX, tous les tests passent, la cible de performance est atteinte sur
 les motifs creux (~5×10^5 gén./s glider) et l'interface pygame moderne
 fonctionne avec 20 thèmes, 25 règles B/S prêtes à l'emploi, l'import/export
 RLE, l'édition à la souris avec undo/redo, la timeline, la détection de
-cycles et l'enregistrement GIF. La CI couvre Ubuntu, Windows et ASan/UBSan.
+cycles et l'enregistrement GIF. La CI couvre Ubuntu, Windows et ASan/UBSan,
+et un bundle PyInstaller autonome peut être produit.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
-- SIMD AVX2 (complexité élevée, gain à mesurer) ;
-- packaging PyInstaller (GUI + `bin/liblife`).
+- SIMD AVX2 (complexité élevée, gain à mesurer).
 
 En cas de reprise : lire `AGENTS.md` + ce fichier, lancer `make test`,
 puis reprendre « ÉTAPE EN COURS » ci-dessus.
