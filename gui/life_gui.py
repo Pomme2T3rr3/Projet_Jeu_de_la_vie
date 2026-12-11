@@ -37,6 +37,7 @@ except ImportError:
     sys.exit("error: pygame is required (python -m pip install pygame)")
 
 import app_settings
+import rle_format
 import rule_presets
 import ui_themes
 
@@ -104,6 +105,10 @@ def load_engine():
     lib.chunk_store_set.restype = None
     lib.chunk_store_set.argtypes = [ctypes.c_void_p, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_int]
+    lib.chunk_store_set_cells.restype = ctypes.c_long
+    lib.chunk_store_set_cells.argtypes = [ctypes.c_void_p,
+                                          ctypes.POINTER(ctypes.c_int),
+                                          ctypes.c_long]
     lib.chunk_store_population.restype = ctypes.c_long
     lib.chunk_store_population.argtypes = [ctypes.c_void_p]
     lib.chunk_store_step.restype = None
@@ -274,7 +279,7 @@ def read_catalog(root):
                     continue
                 cells = None
                 if path is not None:
-                    cells = sparse_cell_count(path)
+                    cells = pattern_cell_count(path)
                 else:
                     cells = -1  # generated content
                 entries.append(PatternEntry(category, name, rel, path, cells))
@@ -285,18 +290,26 @@ def read_catalog(root):
     if os.path.isdir(patterns_dir):
         for dirpath, _dirnames, filenames in os.walk(patterns_dir):
             for filename in sorted(filenames):
-                if not filename.endswith(".sparse"):
+                if not (filename.endswith(".sparse") or
+                        filename.endswith(".rle")):
                     continue
                 path = os.path.join(dirpath, filename)
                 rel = os.path.relpath(path, patterns_dir).replace("\\", "/")
                 folder = os.path.basename(dirpath).replace("_", " ").title()
                 name = os.path.splitext(filename)[0].replace("_", " ").title()
                 entries.append(PatternEntry(folder, name, rel, path,
-                                            sparse_cell_count(path)))
+                                            pattern_cell_count(path)))
     return entries
 
 
-def sparse_cell_count(path):
+def pattern_cell_count(path):
+    """Alive-cell count for a catalogue entry (None when unknown)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".rle":
+        try:
+            return len(rle_format.load_rle(path).cells)
+        except (OSError, ValueError):
+            return None
     try:
         with open(path, "r", encoding="ascii") as fh:
             head = fh.readline().split()
@@ -576,6 +589,9 @@ class App:
         self.scroll = clamp(target - 4, 0, max(0, total - view))
 
     def load_pattern(self, path, name, key=None, running=None):
+        if path.lower().endswith(".rle"):
+            return self.load_rle_pattern(path, name, key=key,
+                                         running=running)
         cur, nxt = self.new_stores()
         if cur is None:
             self.toast("Out of memory", 4)
@@ -589,6 +605,63 @@ class App:
         self.replace_stores(cur, nxt, bb, name, key, path,
                             running=running)
         return True
+
+    def load_rle_pattern(self, path, name, key=None, running=None):
+        """Import an RLE file: parse in Python, bulk-load into a store."""
+        try:
+            pattern = rle_format.load_rle(path)
+        except (OSError, ValueError) as exc:
+            self.toast("Cannot load %s: %s"
+                       % (os.path.basename(path), exc), 5)
+            return False
+        cur, nxt = self.new_stores()
+        if cur is None:
+            self.toast("Out of memory", 4)
+            return False
+        if pattern.cells:
+            flat = [0] * (2 * len(pattern.cells))
+            for i, (x, y) in enumerate(pattern.cells):
+                flat[2 * i] = x
+                flat[2 * i + 1] = y
+            buf = (ctypes.c_int * len(flat))(*flat)
+            added = self.lib.chunk_store_set_cells(cur, buf,
+                                                   len(pattern.cells))
+            if added < 0:
+                self.lib.chunk_store_free(cur)
+                self.lib.chunk_store_free(nxt)
+                self.toast("Out of memory while loading %s"
+                           % os.path.basename(path), 5)
+                return False
+        rule_ok = self.apply_rle_rule(pattern)
+        bb = store_bbox(self.lib, cur)
+        self.replace_stores(cur, nxt, bb, name, key, path, running=running)
+        if not rule_ok:
+            self.toast("Ignoring invalid rule in %s: %s"
+                       % (name, pattern.rule), 5)
+        return True
+
+    def apply_rle_rule(self, pattern):
+        """Apply an RLE header rule when the setting allows it.
+
+        Returns False when the header had a rule but the engine rejected
+        it (the pattern is still loaded with the current rule).
+        """
+        if not pattern.rule or not self.settings.get("apply_rle_rule",
+                                                     True):
+            return True
+        spec = rle_format.normalize_rule(pattern.rule)
+        if not spec:
+            return True
+        return self.set_bs_rule(spec, save=False, quiet=True)
+
+    def drop_pattern(self, path):
+        """Handle a file dropped onto the window (drag & drop)."""
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in (".rle", ".sparse"):
+            self.toast("Unsupported file: %s" % os.path.basename(path), 4)
+            return
+        name = os.path.splitext(os.path.basename(path))[0]
+        self.load_pattern(path, name, key=None, running=True)
 
     def load_random_soup(self, entry):
         cur, nxt = self.new_stores()
@@ -677,12 +750,32 @@ class App:
             return
         self.done = True
         self.running = False
-        if self.save_path:
-            save = (self.lib.pattern_save_dense if self.save_dense
-                    else self.lib.pattern_save_sparse)
-            rc = save(os.fsencode(self.save_path), self.cur)
-            self.toast("Saved to %s" % self.save_path if rc == 0
-                       else "SAVE FAILED: %s" % self.save_path, 5)
+        if not self.save_path:
+            return
+        if self.save_path.lower().endswith(".rle"):
+            self.save_rle_pattern()
+            return
+        save = (self.lib.pattern_save_dense if self.save_dense
+                else self.lib.pattern_save_sparse)
+        rc = save(os.fsencode(self.save_path), self.cur)
+        self.toast("Saved to %s" % self.save_path if rc == 0
+                   else "SAVE FAILED: %s" % self.save_path, 5)
+
+    def save_rle_pattern(self):
+        """Export the live store to RLE (Python-side, no C config change)."""
+        cells = []
+        self.lib.chunk_store_for_each(
+            self.cur,
+            FOREACH_CB(lambda x, y, _ctx: cells.append((x, y))), None)
+        rule = self.rule_spec if self.bs_rule is not None else None
+        try:
+            rle_format.save_rle(
+                self.save_path, cells, rule=rule,
+                comments=["Exported by Game of Life GUI"])
+        except (OSError, ValueError) as exc:
+            self.toast("SAVE FAILED: %s (%s)" % (self.save_path, exc), 5)
+            return
+        self.toast("Saved to %s" % self.save_path, 5)
 
     # -- view -----------------------------------------------------------
 
@@ -1141,9 +1234,13 @@ class App:
     # -- events ---------------------------------------------------------
 
     def handle_events(self):
+        drop_type = getattr(pygame, "DROPFILE", None)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
+            if drop_type is not None and event.type == drop_type:
+                self.drop_pattern(os.fsdecode(event.file))
+                continue
             if event.type == pygame.VIDEORESIZE:
                 self.screen = pygame.display.set_mode(
                     (max(720, event.w), max(540, event.h)), pygame.RESIZABLE)
