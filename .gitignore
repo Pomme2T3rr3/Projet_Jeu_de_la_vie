@@ -64,6 +64,9 @@ life_settings.json
 exports/
 recordings/
 
+# Course subject: private, never publish
+projet-jeu-de-la-vie.pdf
+
 # PyInstaller bundle
 build/
 dist/
