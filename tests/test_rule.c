@@ -62,10 +62,50 @@ static void dense_swap(dense_grid *a, dense_grid *b)
 }
 
 /* Locate the test rule shared library; the test runs from the project root
- * (make) or from bin/ (manual), so both layouts are tried. Every platform
- * suffix is listed so the same source builds on Windows, Linux and macOS. */
+ * (make) or from bin/ (manual). The directory of the test executable is
+ * tried as well, so a sanitizer build in bin/san/ finds its own copy. Every
+ * platform suffix is listed so the same source builds on Windows, Linux and
+ * macOS. */
+static const char *g_argv0 = NULL;
+
 static const char *find_rule_dll(void)
 {
+    static char path[1024];
+    const char *from_env = getenv("RULE_HIGHLIFE");
+    if (from_env != NULL && *from_env != '\0') {
+        FILE *fp = fopen(from_env, "rb");
+        if (fp != NULL) {
+            fclose(fp);
+            return from_env;
+        }
+    }
+
+    if (g_argv0 != NULL) {
+        const char *slash = strrchr(g_argv0, '/');
+#ifdef _WIN32
+        const char *backslash = strrchr(g_argv0, '\\');
+        if (backslash != NULL && (slash == NULL || backslash > slash)) {
+            slash = backslash;
+        }
+#endif
+        if (slash != NULL) {
+            const char *suffixes[] = { ".dll", ".so", ".dylib" };
+            for (size_t i = 0;
+                 i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+                int n = snprintf(path, sizeof(path), "%.*s/rule_highlife%s",
+                                 (int)(slash - g_argv0), g_argv0,
+                                 suffixes[i]);
+                if (n > 0 && (size_t)n < sizeof(path)) {
+                    FILE *fp = fopen(path, "rb");
+                    if (fp != NULL) {
+                        fclose(fp);
+                        return path;
+                    }
+                }
+            }
+        }
+    }
+
     const char *candidates[] = { "bin/rule_highlife.dll",
                                  "rule_highlife.dll",
                                  "bin/rule_highlife.so",
@@ -407,8 +447,9 @@ static void test_error_paths(void)
     printf("test_error_paths: OK\n");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    g_argv0 = (argc > 0) ? argv[0] : NULL;
     test_builtin_rule();
     test_bs_parser();
     test_bs_engine_vs_reference();
