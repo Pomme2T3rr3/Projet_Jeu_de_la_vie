@@ -1,5 +1,5 @@
 # Game of Life - sparse chunk simulator
-# Build: mingw32-make ; test: mingw32-make test ; clean: mingw32-make clean
+# Build: make (mingw32-make on Windows) ; test: make test ; clean: make clean
 
 CC      := gcc
 CFLAGS  := -std=c11 -Wall -Wextra -O2 -Iinclude
@@ -11,69 +11,110 @@ INC_DIR   := include
 TEST_DIR  := tests
 BIN_DIR   := bin
 
+# Platform detection: GNU make defines OS=Windows_NT on Windows.
+ifeq ($(OS),Windows_NT)
+EXE         := .exe
+SHARED_EXT  := .dll
+SHARED_LINK := -shared -Wl,--export-all-symbols
+PIC         :=
+LDLIBS      :=
+MKDIR       := mkdir $(BIN_DIR)
+RUN_TESTS   = $(foreach e,$(TEST_BINS),@echo RUN $(subst /,\,$(e)) && $(subst /,\,$(e)) || exit 1 & )@echo All tests passed.
+else
+EXE         :=
+UNAME_S     := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+SHARED_EXT  := .dylib
+SHARED_LINK := -dynamiclib
+LDLIBS      :=
+else
+SHARED_EXT  := .so
+SHARED_LINK := -shared
+LDLIBS      := -ldl
+endif
+PIC         := -fPIC
+MKDIR       := mkdir -p $(BIN_DIR)
+RUN_TESTS   = @set -e; for e in $(TEST_BINS); do echo "RUN $$e"; "$$e"; done; echo "All tests passed."
+endif
+
 # Library sources: everything in src/ except main.c (the CLI entry point)
 LIB_SRCS  := $(filter-out $(SRC_DIR)/main.c,$(wildcard $(SRC_DIR)/*.c))
 LIB_OBJS  := $(patsubst $(SRC_DIR)/%.c,$(BIN_DIR)/%.o,$(LIB_SRCS))
 
-TARGET    := $(BIN_DIR)/life.exe
+TARGET    := $(BIN_DIR)/life$(EXE)
 
 # Shared library exposing the C engine to the Python GUI (ctypes)
-LIB_DLL   := $(BIN_DIR)/liblife.dll
+LIB_SHARED := $(BIN_DIR)/liblife$(SHARED_EXT)
 
-# Test executables: one per test source (file test_foo.c -> bin/test_foo.exe).
+# Test executables: one per test source (file test_foo.c -> bin/test_foo).
 # rule_highlife.c is a shared library, not a test executable: exclude it.
 TEST_SRCS := $(filter-out $(TEST_DIR)/rule_highlife.c,$(wildcard $(TEST_DIR)/*.c))
-TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BIN_DIR)/%.exe,$(TEST_SRCS))
+TEST_BINS := $(patsubst $(TEST_DIR)/%.c,$(BIN_DIR)/%$(EXE),$(TEST_SRCS))
 
-# Test rule library loaded dynamically by test_rule.exe (HighLife B36/S23)
-RULE_DLL := $(BIN_DIR)/rule_highlife.dll
+# Test rule library loaded dynamically by test_rule (HighLife B36/S23)
+RULE_SHARED := $(BIN_DIR)/rule_highlife$(SHARED_EXT)
+
+BENCH     := $(BIN_DIR)/bench$(EXE)
 
 .PHONY: all test py_test clean bench
 
-all: $(TARGET) $(LIB_DLL)
+all: $(TARGET) $(LIB_SHARED)
 
 # Link step: assemble the executable from object files
 $(TARGET): $(LIB_OBJS) $(BIN_DIR)/main.o | $(BIN_DIR)
-	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) $(LDFLAGS)
 
-# Shared library for the Python GUI (ctypes). MinGW's linker exports all
-# global symbols by default when no .def file is given.
-$(LIB_DLL): $(LIB_OBJS) | $(BIN_DIR)
+# Shared library for the Python GUI (ctypes). MinGW exports all global
+# symbols by default when no .def file is given; POSIX needs position
+# independent code, so it is built straight from the sources with -fPIC.
+ifeq ($(OS),Windows_NT)
+$(LIB_SHARED): $(LIB_OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -shared $^ -o $@ -Wl,--export-all-symbols
+else
+$(LIB_SHARED): $(LIB_SRCS) $(wildcard $(INC_DIR)/*.h) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(PIC) $(SHARED_LINK) $(LIB_SRCS) -o $@ $(LDLIBS)
+endif
 
 # Separate compilation: one object per source module
 $(BIN_DIR)/%.o: $(SRC_DIR)/%.c | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Test executables link the library objects
-$(BIN_DIR)/%.exe: $(TEST_DIR)/%.c $(LIB_OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) $< $(LIB_OBJS) -o $@ $(LDFLAGS)
+$(BIN_DIR)/%$(EXE): $(TEST_DIR)/%.c $(LIB_OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) -o $@ $(LDLIBS) $(LDFLAGS)
 
 # Test rule library: compiled as a shared object/dynamic library
-$(RULE_DLL): $(TEST_DIR)/rule_highlife.c | $(BIN_DIR)
-	$(CC) $(CFLAGS) -shared $< -o $@
+$(RULE_SHARED): $(TEST_DIR)/rule_highlife.c | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(PIC) $(SHARED_LINK) $< -o $@
 
-# Benchmark harness (built on demand: mingw32-make bench)
-$(BIN_DIR)/bench.exe: bench/bench.c $(LIB_OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) $< $(LIB_OBJS) -o $@ $(LDFLAGS)
+# Benchmark harness (built on demand: make bench)
+$(BENCH): bench/bench.c $(LIB_OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) -o $@ $(LDLIBS) $(LDFLAGS)
 
-bench: $(BIN_DIR)/bench.exe
+bench: $(BENCH)
 
-# Run every test executable (expanded by make into one cmd line)
-test: $(TEST_BINS) $(RULE_DLL) $(TARGET) $(LIB_DLL)
-	$(foreach e,$(TEST_BINS),@echo RUN $(subst /,\,$(e)) && $(subst /,\,$(e)) || exit 1 & )@echo All tests passed.
+# Run every test executable (the loop is platform-specific)
+test: $(TEST_BINS) $(RULE_SHARED) $(TARGET) $(LIB_SHARED)
+	$(RUN_TESTS)
 
-# Headless Python tests (RLE reader/writer, GUI helpers). Override the
-# interpreter with: mingw32-make py_test PYTHON=python3
+# Headless Python tests (RLE, GIF recorder, GUI helpers). Override the
+# interpreter with: make py_test PYTHON=python3
 PYTHON ?= python
 
 py_test:
 	$(PYTHON) -m unittest discover -s tests/python -v
 
 $(BIN_DIR):
-	mkdir $(BIN_DIR)
+	$(MKDIR)
 
+ifeq ($(OS),Windows_NT)
 clean:
 	-del /q $(BIN_DIR)\*.o 2>nul
 	-del /q $(BIN_DIR)\*.exe 2>nul
 	-del /q $(BIN_DIR)\*.dll 2>nul
+	-del /q $(BIN_DIR)\*.so 2>nul
+	-del /q $(BIN_DIR)\*.dylib 2>nul
+else
+clean:
+	rm -rf $(BIN_DIR)
+endif

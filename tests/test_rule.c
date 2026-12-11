@@ -61,12 +61,17 @@ static void dense_swap(dense_grid *a, dense_grid *b)
     *b = tmp;
 }
 
-/* Locate the test rule DLL; the test runs from the project root (make)
- * or from bin/ (manual), so both layouts are tried. */
+/* Locate the test rule shared library; the test runs from the project root
+ * (make) or from bin/ (manual), so both layouts are tried. Every platform
+ * suffix is listed so the same source builds on Windows, Linux and macOS. */
 static const char *find_rule_dll(void)
 {
     const char *candidates[] = { "bin/rule_highlife.dll",
-                                 "rule_highlife.dll" };
+                                 "rule_highlife.dll",
+                                 "bin/rule_highlife.so",
+                                 "rule_highlife.so",
+                                 "bin/rule_highlife.dylib",
+                                 "rule_highlife.dylib" };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         FILE *fp = fopen(candidates[i], "rb");
         if (fp != NULL) {
@@ -108,8 +113,8 @@ static void test_highlife_engine_vs_reference(void)
     const char *dll = find_rule_dll();
     if (dll == NULL) {
         fprintf(stderr,
-                "test_rule: rule_highlife.dll not found; run from the "
-                "project root or from bin/\n");
+                "test_rule: rule_highlife shared library not found; run "
+                "from the project root or from bin/\n");
         exit(1);
     }
 
@@ -189,8 +194,8 @@ static void test_highlife_differs_from_life(void)
     const char *dll = find_rule_dll();
     if (dll == NULL) {
         fprintf(stderr,
-                "test_rule: rule_highlife.dll not found; run from the "
-                "project root or from bin/\n");
+                "test_rule: rule_highlife shared library not found; run "
+                "from the project root or from bin/\n");
         exit(1);
     }
     rule_module *mod = rule_module_open(dll);

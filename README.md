@@ -7,9 +7,12 @@ depuis une DLL/SO (`int rule(int c[9])`), avec Life (B3/S23) intégré.
 
 ## Prérequis
 
-- **MinGW-w64** (WinLibs, POSIX/UCRT, x64) avec `gcc` et `mingw32-make`
-  dans le `PATH`.
-- **Python 3.12** + **pygame 2.x** :
+- Un compilateur C11 (`gcc` ou `clang`), `make` et **Python 3.10+** avec
+  **pygame 2.x**.
+- **Windows** : MinGW-w64 (WinLibs, POSIX/UCRT, x64) fournit `gcc` et
+  `mingw32-make`.
+- **Linux** : `build-essential` (gcc + make) ; **macOS** : Xcode Command
+  Line Tools.
 
   ```powershell
   python -m pip install pygame
@@ -20,14 +23,26 @@ depuis une DLL/SO (`int rule(int c[9])`), avec Life (B3/S23) intégré.
 Depuis la racine du projet :
 
 ```powershell
-mingw32-make all     # bin/life.exe (CLI) + bin/liblife.dll (GUI)
-mingw32-make test    # compile et lance toutes les suites de tests
-mingw32-make bench   # harnais de performance (facultatif)
-mingw32-make clean   # supprime les artefacts de bin/
+mingw32-make all     # Windows : bin/life.exe + bin/liblife.dll
+make all             # Linux / macOS : bin/life + bin/liblife.{so,dylib}
 ```
 
+| Commande | Effet |
+|---|---|
+| `make` / `mingw32-make` | CLI + bibliothèque partagée pour la GUI |
+| `make test` | compile et lance toutes les suites de tests C |
+| `make py_test PYTHON=python` | tests Python headless |
+| `make bench` | harnais de performance (facultatif) |
+| `make clean` | supprime les artefacts de `bin/` |
+
 Toute la compilation se fait avec `-Wall -Wextra` et doit rester sans
-warning.
+warning. La GUI cherche `bin/liblife.dll` sous Windows, `liblife.so` sous
+Linux et `liblife.dylib` sous macOS. Le Makefile détecte la plateforme,
+compile les sources en `-fPIC` pour la bibliothèque partagée POSIX et
+utilise `-Wl,--export-all-symbols` sous MinGW.
+
+La CI GitHub Actions (`.github/workflows/ci.yml`) compile et lance les
+suites C et Python sur Ubuntu et Windows à chaque push et pull request.
 
 ## Lancement
 

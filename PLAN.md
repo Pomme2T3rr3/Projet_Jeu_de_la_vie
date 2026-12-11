@@ -1,11 +1,10 @@
 # PLAN — Projet Jeu de la Vie (document de reprise)
 
 > **Checkpoint du 2026-12-11 (soir).** Lire ce fichier EN PREMIER pour
-> reprendre. Derniers commits : `9c19ff0` ("Add timeline snapshots and cycle
-> detection", étape 17) puis l'enregistreur GIF (étape 18). **Les étapes 1–18
-> sont DONE** ; les prochaines extensions sont la CI GitHub Actions, le
-> chargement `.so` sous Linux et le packaging (voir « ÉTAPE EN COURS »).
-> L'état git doit être propre.
+> reprendre. Dernier commit : enregistreur GIF (étape 18), suivi de la
+> portabilité POSIX + CI (étape 19). **Les étapes 1–19 sont DONE** ; les
+> prochaines extensions possibles sont le packaging PyInstaller et
+> ASan/UBSan en CI (voir « ÉTAPE EN COURS »). L'état git doit être propre.
 
 ## Comment reprendre (procédure, pour un nouveau modèle ou une nouvelle session)
 
@@ -333,8 +332,9 @@ Travail réalisé :
    auto-pause.~~ **FAIT (étape 17)** : voir le résumé ci-dessous.
 5. ~~Export GIF animé (recorder sans dépendance).~~ **FAIT (étape 18)** :
    voir le résumé ci-dessous.
-6. **CI GitHub Actions, chargement `.so` Linux, ASan/packaging
-   (PROCHAINE ÉTAPE).**
+6. ~~CI GitHub Actions, chargement `.so` Linux.~~ **FAIT (étape 19)** :
+   voir le résumé ci-dessous.
+7. **Packaging PyInstaller, ASan/UBSan (PROCHAINE ÉTAPE, optionnelle).**
 
 ## ÉTAPE 15 — DONE (`4da5da2`)
 
@@ -524,18 +524,62 @@ Enregistreur GIF autonome (extension hors PDF).
   `draw()`, échec d'écriture signalé.
 - Total Python : 53 tests verts ; C inchangé.
 
+## ÉTAPE 19 — DONE
+
+Portabilité POSIX, chargement `.so`/`.dylib` et CI GitHub Actions.
+
+### Makefile portable
+
+- Détection `OS=Windows_NT` (MinGW) vs POSIX (`uname -s`) : suffixes `.exe`,
+  `.dll`, `.so`, `.dylib` et flags de link choisis automatiquement.
+- Bibliothèque partagée POSIX compilée avec `-fPIC` directement depuis les
+  sources (les objets de l'exécutable restent non-PIC), `-ldl` ajouté hors
+  macOS.
+- `clean` et la boucle `test` ont une variante Windows (cmd) et POSIX (sh),
+  sans changer les commandes existantes (`mingw32-make test`).
+
+### C
+
+- `tests/test_rule.c` cherche `rule_highlife` en `.dll`, `.so` et `.dylib`
+  (racine ou `bin/`) ; messages d'erreur neutralisés.
+- Le loader `src/rule.c` utilisait déjà `LoadLibraryA`/`dlopen` : aucun
+  changement nécessaire.
+
+### CI (`.github/workflows/ci.yml`)
+
+- Matrice `ubuntu-latest` + `windows-latest`, Python 3.12, pygame via pip.
+- Ubuntu : `make test` (gcc/make natifs) ; Windows : installation MinGW via
+  Chocolatey puis `mingw32-make test`.
+- Tests Python headless (`SDL_VIDEODRIVER=dummy`) sur les deux OS.
+
+### Docs
+
+- README : prérequis multi-plateformes (MinGW, build-essential, Xcode CLT),
+  tableau des commandes, suffixes de bibliothèque et mention de la CI.
+
+### Vérifications locales
+
+- `mingw32-make test` : les 5 suites C passent ; link `liblife.dll` validé
+  avec la même ligne de commande (fichier verrouillé par une GUI ouverte au
+  moment du rebuild, donc linké vers un fichier temporaire).
+- `mingw32-make py_test` : 53 tests Python verts.
+- Branche POSIX vérifiée à blanc (`make -n test OS=`) : `.so`, `-fPIC`,
+  `-ldl` et boucle `for` corrects.
+- La CI elle-même ne peut être exécutée que sur GitHub (pas de runner local).
+
 ## État final du projet
 
-Les étapes 1 à 18 sont terminées. Le projet compile sans warning, tous les
-tests passent, la cible de performance est atteinte sur les motifs creux
-(~5×10^5 gén./s glider) et l'interface pygame moderne fonctionne avec 20
-thèmes, 25 règles B/S prêtes à l'emploi, l'import/export RLE, l'édition à
-la souris avec undo/redo, la timeline, la détection de cycles et
-l'enregistrement GIF.
+Les étapes 1 à 19 sont terminées. Le projet compile sans warning sous MinGW
+et POSIX, tous les tests passent, la cible de performance est atteinte sur
+les motifs creux (~5×10^5 gén./s glider) et l'interface pygame moderne
+fonctionne avec 20 thèmes, 25 règles B/S prêtes à l'emploi, l'import/export
+RLE, l'édition à la souris avec undo/redo, la timeline, la détection de
+cycles et l'enregistrement GIF.
 
 Autres extensions possibles (non requises, à faire seulement si demandé) :
 - benchmark 1024×1024 et profiling (perf/gprof) si on veut pousser le SWAR ;
-- SIMD AVX2 (complexité élevée, gain à mesurer).
+- SIMD AVX2 (complexité élevée, gain à mesurer) ;
+- packaging PyInstaller (GUI + `bin/liblife`) et ASan/UBSan en CI.
 
 En cas de reprise : lire `AGENTS.md` + ce fichier, lancer `make test`,
 puis reprendre « ÉTAPE EN COURS » ci-dessus.
